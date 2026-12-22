@@ -1,0 +1,19 @@
+{
+  "name": "纸上前线 · 涂鸦对战",
+  "short_name": "纸上前线",
+  "description": "在纸面上画出自己的坦克、城墙与堡垒，指挥它们压过这张纸。竖屏上下对攻，三档 AI 难度，纯浏览器免费开玩，支持离线。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#e5d3b4",
+  "theme_color": "#e5d3b4",
+  "categories": ["games"],
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
