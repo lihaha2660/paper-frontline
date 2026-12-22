@@ -19,6 +19,7 @@ import { DrawingWorkshop } from './workshop.js';
 import { loadSkinDocs } from './skin-store.js';
 import { loadSettings, saveSettings } from './settings.js';
 import { SoundEngine } from './audio.js';
+import { formatBattleReport, SITE_URL } from './report.js';
 
 const $ = (id) => document.getElementById(id);
 const RED = TEAM.RED;
@@ -57,6 +58,7 @@ const blueBar = $('blue-hp-bar');
 const resourceChip = $('resource-chip');
 const redResEl = $('red-res');
 const diffButtons = DIFFICULTY_ORDER.map((key) => $(`diff-${key}`));
+const workshopModal = $('workshop-modal');
 
 const renderer = new Renderer(canvas);
 let settings = loadSettings();
@@ -89,6 +91,12 @@ let clockNow = performance.now();
 let lastHudAt = -Infinity;
 let pauseAt = null;
 let lastDragCooldown = 0;
+// 渲染节流：状态未变化时跳过重复绘制；交互动作通过 updateHud(true) 标记强制重绘。
+let forceRender = true;
+let lastRenderKey = '';
+let battleSerial = 0;
+let lastInsight = '';
+let restoreFocusTarget = null;
 
 const textCache = new Map();
 function setText(id, value) {
@@ -141,6 +149,7 @@ function deny(message, button) {
 
 function triggerRedHurt() {
   retrigger(redBar, 'hurt', 360);
+  if (renderer.reducedMotion) return;
   vignetteEl.classList.add('active');
   if (hurtTimer) clearTimeout(hurtTimer);
   hurtTimer = setTimeout(() => vignetteEl.classList.remove('active'), 300);
@@ -197,11 +206,12 @@ function selectDifficulty(key) {
 }
 
 const workshop = new DrawingWorkshop({
-  onSave: (docs) => renderer.setCustomSkins(docs),
+  onSave: (docs) => { renderer.setCustomSkins(docs); forceRender = true; },
   onClose: () => {
     mode = workshopReturnMode;
     accumulator = 0;
     if (mode === 'playing') notifyPausedDuration();
+    restoreFocus(mode === 'paused' ? 'btn-pause-workshop' : (mode === 'menu' ? 'btn-start-draw' : 'btn-workshop'));
   },
   onNotify: (message) => showToast(message),
   // 预览始终按正常全图视野下的战场尺寸，不随玩家临时放大/缩小而漂移。
@@ -210,6 +220,7 @@ const workshop = new DrawingWorkshop({
 
 function applySavedSkins() {
   renderer.setCustomSkins(loadSkinDocs());
+  forceRender = true;
 }
 
 function cancelBuildMode() {
@@ -248,8 +259,9 @@ function notifyPausedDuration() {
 }
 
 function updateHud(force = false) {
-  // HUD 以 10Hz 刷新（大数字、资源、按钮状态）；Canvas 仍然每帧 60fps 渲染。
-  // 交互事件用 updateHud(true) 立即同步，避免点击后等待下一次节拍。
+  // HUD 以 10Hz 刷新（大数字、资源、按钮状态）；Canvas 在模拟推进或交互时重绘，静止时跳过。
+  // 交互事件用 updateHud(true) 立即同步，并顺带强制下一帧重绘。
+  if (force) forceRender = true;
   if (!force && clockNow - lastHudAt < HUD_INTERVAL) return;
   lastHudAt = clockNow;
   const red = state.castles[RED];
@@ -372,6 +384,131 @@ function updateHud(force = false) {
 function showOverlay(el) { el.classList.remove('hidden'); }
 function hideOverlay(el) { el.classList.add('hidden'); }
 
+/* ---------- 焦点与键盘无障碍 ---------- */
+const FOCUSABLE_SELECTOR = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+function isOpen(el) {
+  return !!el && !el.classList.contains('hidden');
+}
+
+function isFocusable(el) {
+  if (!el || el.disabled) return false;
+  if (typeof el.closest === 'function') return !el.closest('.hidden');
+  return !el.classList.contains('hidden');
+}
+
+function focusablesIn(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  let nodes = [];
+  try { nodes = [...root.querySelectorAll(FOCUSABLE_SELECTOR)]; } catch (_) { return []; }
+  return nodes.filter(isFocusable);
+}
+
+function focusEl(el) {
+  if (!el || typeof el.focus !== 'function') return;
+  try { el.focus({ preventScroll: true }); } catch (_) {
+    try { el.focus(); } catch (_) { /* ignore */ }
+  }
+}
+
+function rememberFocus() {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const body = typeof document !== 'undefined' ? document.body : null;
+  restoreFocusTarget = active && active !== body && typeof active.focus === 'function' ? active : null;
+}
+
+function restoreFocus(fallbackId) {
+  let target = restoreFocusTarget;
+  restoreFocusTarget = null;
+  const body = typeof document !== 'undefined' ? document.body : null;
+  if (target && body && typeof body.contains === 'function' && !body.contains(target)) target = null;
+  if (target && typeof target.closest === 'function' && target.closest('.hidden')) target = null;
+  if (!target && fallbackId) target = $(fallbackId);
+  focusEl(target);
+}
+
+// 当前最上层的模态层：工坊内嵌的确认/对比层优先于工坊本身。
+function topDialog() {
+  if (isOpen(workshopModal)) {
+    const confirmLayer = $('workshop-confirm');
+    if (isOpen(confirmLayer)) return confirmLayer;
+    const compareLayer = $('optimize-compare');
+    if (isOpen(compareLayer)) return compareLayer;
+    return workshopModal;
+  }
+  if (isOpen(endOverlay)) return endOverlay;
+  if (isOpen(helpOverlay)) return helpOverlay;
+  if (isOpen(pauseOverlay)) return pauseOverlay;
+  if (isOpen(startOverlay)) return startOverlay;
+  return null;
+}
+
+function isTypingTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName ? String(target.tagName).toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable === true;
+}
+
+function trapTab(e, root) {
+  const items = focusablesIn(root);
+  if (!items.length) return;
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const idx = items.indexOf(active);
+  if (e.shiftKey) {
+    if (idx <= 0) { e.preventDefault(); focusEl(items[items.length - 1]); }
+  } else if (idx === -1 || idx === items.length - 1) {
+    e.preventDefault(); focusEl(items[0]);
+  }
+}
+
+/* ---------- 剪贴板与战报 ---------- */
+async function copyText(text) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) { /* 降级到 execCommand */ }
+  try {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function' || !document.body) return false;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    if (typeof ta.select === 'function') ta.select();
+    const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+    document.body.removeChild(ta);
+    return !!ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function copyBattleReport() {
+  const text = formatBattleReport(state, lastInsight, { url: SITE_URL });
+  const ok = await copyText(text);
+  if (ok) showToast('战报已复制，可直接粘贴分享', 2200);
+  else {
+    showToast('当前环境无法写入剪贴板，可截图分享本页', 2400);
+    retrigger($('btn-copy-report'), 'shake', 380);
+  }
+}
+
+function registerServiceWorker() {
+  try {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return;
+    if (!navigator.serviceWorker || typeof navigator.serviceWorker.register !== 'function') return;
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('离线缓存注册失败', err);
+    });
+  } catch (_) { /* ignore */ }
+}
+
 function resetInteraction() {
   selectedUnitId = null;
   buildMode = false;
@@ -391,6 +528,7 @@ function newBattle(requestedDifficulty = settings.difficulty) {
   settings.difficulty = difficulty;
   saveSettings(settings);
   state = createGame(difficulty);
+  battleSerial++;
   lastPlayedDifficulty = difficulty;
   mode = 'playing';
   resetInteraction();
@@ -407,6 +545,7 @@ function newBattle(requestedDifficulty = settings.difficulty) {
 
 function toMenu() {
   state = createGame(settings.unlocked ? settings.difficulty : 'easy');
+  battleSerial++;
   mode = 'menu';
   resetInteraction();
   resetFeedbackTracking();
@@ -417,10 +556,12 @@ function toMenu() {
   renderer.fitCamera();
   refreshDifficultyUi();
   updateHud(true);
+  focusEl($('btn-start'));
 }
 
 function pauseGame() {
   if (mode !== 'playing') return;
+  rememberFocus();
   mode = 'paused';
   markPausedAt();
   buildMode = false;
@@ -431,6 +572,7 @@ function pauseGame() {
   pointers.clear();
   showOverlay(pauseOverlay);
   updateHud(true);
+  focusEl($('btn-resume'));
 }
 
 function resumeGame() {
@@ -440,10 +582,12 @@ function resumeGame() {
   accumulator = 0;
   notifyPausedDuration();
   updateHud(true);
+  restoreFocus('btn-pause');
 }
 
 function openHelp(returnMode) {
   if (mode !== 'playing' && mode !== 'paused' && mode !== 'menu') return;
+  rememberFocus();
   if (mode === 'playing') markPausedAt();
   helpReturnMode = returnMode || mode;
   mode = 'help';
@@ -455,6 +599,7 @@ function openHelp(returnMode) {
   pointers.clear();
   showOverlay(helpOverlay);
   updateHud(true);
+  focusEl($('btn-help-close'));
 }
 
 function closeHelp() {
@@ -463,6 +608,7 @@ function closeHelp() {
   accumulator = 0;
   if (mode === 'playing') notifyPausedDuration();
   updateHud(true);
+  restoreFocus(helpReturnMode === 'paused' ? 'btn-resume' : 'btn-help');
 }
 
 function openWorkshop() {
@@ -473,6 +619,7 @@ function openWorkshop() {
   else if (mode === 'paused') workshopReturnMode = 'paused';
   else if (mode === 'menu') workshopReturnMode = 'menu';
   else return;
+  rememberFocus();
   mode = 'workshop';
   buildMode = false;
   drag = null;
@@ -482,9 +629,10 @@ function openWorkshop() {
   pointers.clear();
   workshop.open('unit');
   updateHud(true);
+  focusEl($('workshop-save'));
 }
 
-function deriveInsight(newlyUnlocked) {
+function deriveInsight() {
   const s = state.stats;
   const red = state.castles[RED];
   const blue = state.castles[BLUE];
@@ -553,7 +701,8 @@ function showEndOverlay(newlyUnlocked) {
   ];
   $('end-stats').innerHTML = cards.map(([label, value, hint]) =>
     `<div class="end-stat"><span>${label}</span><b>${value}</b><small>${hint}</small></div>`).join('');
-  $('end-reason').innerHTML = `<b>${state.winner === RED ? '胜因' : (state.winner === BLUE ? '败因' : '复盘')}：</b>${deriveInsight(newlyUnlocked)}`;
+  lastInsight = deriveInsight();
+  $('end-reason').innerHTML = `<b>${state.winner === RED ? '胜因' : (state.winner === BLUE ? '败因' : '复盘')}：</b>${lastInsight}`;
   const unlockEl = $('end-unlock');
   if (newlyUnlocked) {
     unlockEl.textContent = '已解锁普通与困难难度！可以点“换难度”或返回首页选择更强的对手。';
@@ -562,6 +711,7 @@ function showEndOverlay(newlyUnlocked) {
     unlockEl.classList.add('hidden');
   }
   showOverlay(endOverlay);
+  focusEl($('btn-again'));
 }
 
 function handleGameEnded() {
@@ -600,19 +750,19 @@ function drainFeedback() {
 }
 
 /* ---------- 操作按钮 ---------- */
-$('btn-buy').addEventListener('click', () => {
+function tryBuy() {
   if (mode !== 'playing' || state.phase !== 'playing') return;
-  const active = unitCount(state, RED) >= CONFIG.unitCap;
-  if (active) { deny(`兵力已满（${CONFIG.unitCap}）`, $('btn-buy')); return; }
+  const btn = $('btn-buy');
+  if (unitCount(state, RED) >= CONFIG.unitCap) { deny(`兵力已满（${CONFIG.unitCap}）`, btn); return; }
   if (state.resources[RED] < CONFIG.purchaseCost) {
-    deny('资源不足，买坦克需要 3 资源', $('btn-buy'));
+    deny('资源不足，买坦克需要 3 资源', btn);
     return;
   }
   if (purchaseUnit(state, RED)) sound.play('buy');
   updateHud(true);
-});
+}
 
-$('btn-upgrade').addEventListener('click', () => {
+function tryUpgrade() {
   if (mode !== 'playing' || state.phase !== 'playing') return;
   if (selectedUnitId === null) return;
   const unit = state.units.find((u) => u.id === selectedUnitId && u.team === RED);
@@ -628,9 +778,9 @@ $('btn-upgrade').addEventListener('click', () => {
     showToast(`升级成功！Lv.${unit.level} · 攻 ${unit.atk}`, 1700);
   }
   updateHud(true);
-});
+}
 
-$('btn-repair').addEventListener('click', () => {
+function tryRepair() {
   if (mode !== 'playing' || state.phase !== 'playing') return;
   const btn = $('btn-repair');
   if (state.castles[RED].hp <= 0) return;
@@ -645,9 +795,9 @@ $('btn-repair').addEventListener('click', () => {
     showToast(`城墙修复 +${quote.amount}`, 1700);
   }
   updateHud(true);
-});
+}
 
-$('btn-fortify').addEventListener('click', () => {
+function tryFortify() {
   if (mode !== 'playing' || state.phase !== 'playing') return;
   const btn = $('btn-fortify');
   const castle = state.castles[RED];
@@ -663,9 +813,9 @@ $('btn-fortify').addEventListener('click', () => {
     showToast(`城墙加固：上限 +${quote.amount}，当前血量 +${quote.amount}（${castle.maxHp}）`, 1900);
   }
   updateHud(true);
-});
+}
 
-$('btn-fortress').addEventListener('click', () => {
+function toggleFortressBuild() {
   if (mode !== 'playing' || state.phase !== 'playing') return;
   const btn = $('btn-fortress');
   if (buildMode) { cancelBuildMode(); return; }
@@ -679,7 +829,18 @@ $('btn-fortress').addEventListener('click', () => {
   pendingBuild = null;
   drag = null;
   updateHud(true);
-});
+}
+
+function togglePause() {
+  if (mode === 'playing') pauseGame();
+  else if (mode === 'paused') resumeGame();
+}
+
+$('btn-buy').addEventListener('click', tryBuy);
+$('btn-upgrade').addEventListener('click', tryUpgrade);
+$('btn-repair').addEventListener('click', tryRepair);
+$('btn-fortify').addEventListener('click', tryFortify);
+$('btn-fortress').addEventListener('click', toggleFortressBuild);
 
 $('btn-fit').addEventListener('click', () => {
   renderer.fitCamera();
@@ -687,10 +848,9 @@ $('btn-fit').addEventListener('click', () => {
   updateHud(true);
 });
 
-$('btn-pause').addEventListener('click', () => {
-  if (mode === 'playing') pauseGame();
-  else if (mode === 'paused') resumeGame();
-});
+$('btn-pause').addEventListener('click', togglePause);
+
+$('btn-copy-report').addEventListener('click', copyBattleReport);
 
 $('btn-mute-top').addEventListener('click', toggleMute);
 $('btn-mute-home').addEventListener('click', toggleMute);
@@ -712,16 +872,42 @@ for (const btn of diffButtons) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Tab') {
+    const dialog = topDialog();
+    if (dialog) trapTab(e, dialog);
+    return;
+  }
+  if (isTypingTarget(e.target)) return;
+  const key = e.key;
+  const lower = typeof key === 'string' ? key.toLowerCase() : '';
+  if (key === 'Escape') {
     if (mode === 'playing' && buildMode) { cancelBuildMode(); e.preventDefault(); }
     else if (mode === 'playing') { pauseGame(); e.preventDefault(); }
     else if (mode === 'paused') { resumeGame(); e.preventDefault(); }
     else if (mode === 'help') { closeHelp(); e.preventDefault(); }
-    else if (mode === 'workshop') { workshop.close(); e.preventDefault(); }
-  } else if (e.key === 'p' || e.key === 'P') {
-    if (mode === 'playing') { pauseGame(); e.preventDefault(); }
-    else if (mode === 'paused') { resumeGame(); e.preventDefault(); }
+    else if (mode === 'workshop') { workshop.handleEscape(); e.preventDefault(); }
+    return;
   }
+  if (lower === ' ' || key === 'Spacebar' || lower === 'p') {
+    if (e.repeat) return;
+    // 焦点在按钮上时，空格应触发按钮本身，不要抢去暂停。
+    const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+    if ((lower === ' ' || key === 'Spacebar') && (tag === 'BUTTON' || tag === 'A')) return;
+    if (mode === 'playing' || mode === 'paused') { togglePause(); e.preventDefault(); }
+    return;
+  }
+  if (lower === 'm') {
+    if (e.repeat) return;
+    toggleMute();
+    return;
+  }
+  if (mode !== 'playing') return;
+  if (lower === '1' || lower === 'b') { e.preventDefault(); tryBuy(); }
+  else if (lower === '2' || lower === 'f') { e.preventDefault(); toggleFortressBuild(); }
+  else if (lower === '3' || lower === 'r') { e.preventDefault(); tryRepair(); }
+  else if (lower === '4' || lower === 'g') { e.preventDefault(); tryFortify(); }
+  else if (lower === 'u') { e.preventDefault(); tryUpgrade(); }
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -1035,12 +1221,32 @@ function tick(now) {
     const draggedUnit = state.units.find((u) => u.id === drag.unitId);
     if (draggedUnit) dragCooldown = Math.max(0, draggedUnit.orderCooldown || 0);
   }
-  renderer.render(state, {
-    selectedUnitId,
-    drag: drag && drag.moved ? { unitId: drag.unitId, x: drag.x, y: drag.y, cooldown: dragCooldown } : null,
-    buildGhost,
-    buildMode,
-  });
+  const dragKey = drag && drag.moved
+    ? `${drag.unitId}:${Math.round(drag.x)}:${Math.round(drag.y)}:${Math.ceil(dragCooldown * 10)}`
+    : '';
+  const ghostKey = buildGhost
+    ? `${Math.round(buildGhost.x)}:${Math.round(buildGhost.y)}:${buildGhost.ok ? 1 : 0}`
+    : '';
+  const cam = renderer.camera;
+  // 只要战场、交互或视图任何一项变化就重绘；全部静止时跳过，省电省 GPU。
+  const renderKey = [
+    battleSerial, state.version, mode, state.phase,
+    selectedUnitId === null ? '' : selectedUnitId,
+    buildMode ? 1 : 0, dragKey, ghostKey,
+    Math.round(cam.x * 100), Math.round(cam.y * 100), Math.round(cam.zoom * 1000), cam.fitMode ? 1 : 0,
+    Math.round(renderer.width), Math.round(renderer.height), renderer.dpr,
+    renderer.reducedMotion ? 1 : 0,
+  ].join('|');
+  if (forceRender || renderKey !== lastRenderKey) {
+    forceRender = false;
+    lastRenderKey = renderKey;
+    renderer.render(state, {
+      selectedUnitId,
+      drag: drag && drag.moved ? { unitId: drag.unitId, x: drag.x, y: drag.y, cooldown: dragCooldown } : null,
+      buildGhost,
+      buildMode,
+    });
+  }
   updateHud(false);
   requestAnimationFrame(tick);
 }
@@ -1048,6 +1254,7 @@ function tick(now) {
 /* ---------- 启动 ---------- */
 function fullResize() {
   renderer.resize();
+  forceRender = true;
   if (lastScreenPointer) updateLastPointer(lastScreenPointer);
 }
 
@@ -1056,6 +1263,7 @@ applySavedSkins();
 renderer.fitCamera();
 const ro = new ResizeObserver(() => {
   renderer.resize();
+  forceRender = true;
   if (mode === 'menu') renderer.fitCamera();
   if (lastScreenPointer) updateLastPointer(lastScreenPointer);
 });
@@ -1067,5 +1275,7 @@ refreshDifficultyUi();
 updateMuteUi();
 showOverlay(startOverlay);
 updateHud(true);
+focusEl($('btn-start'));
+registerServiceWorker();
 lastFrame = performance.now();
 requestAnimationFrame(tick);

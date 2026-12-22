@@ -71,6 +71,7 @@ export class DrawingWorkshop {
     this.pendingOptimization = null;
     this.toastTimer = null;
     this._quotaWarned = false;
+    this.confirmReturnFocus = null;
 
     this.bind();
   }
@@ -151,11 +152,48 @@ export class DrawingWorkshop {
   }
 
   showConfirm() {
+    if (!this.confirmEl.classList.contains('hidden')) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    this.confirmReturnFocus = active && active !== document.body && typeof active.focus === 'function'
+      ? active
+      : null;
     this.confirmEl.classList.remove('hidden');
+    // 最安全的选择是继续编辑；焦点必须进入当前最上层对话框，不能留在遮罩后的关闭/保存上。
+    this.focusControl(this.confirmCancelBtn || this.confirmSaveBtn);
   }
 
   hideConfirm() {
+    const wasOpen = !this.confirmEl.classList.contains('hidden');
     this.confirmEl.classList.add('hidden');
+    const target = this.confirmReturnFocus;
+    this.confirmReturnFocus = null;
+    if (wasOpen && target && this.isOpen) {
+      const stillInWorkshop = typeof target.closest !== 'function' || !!target.closest('#workshop-modal');
+      if (stillInWorkshop) this.focusControl(target);
+    }
+  }
+
+  focusControl(el) {
+    if (!el || typeof el.focus !== 'function') return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch (_) {
+      try { el.focus(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  // Esc 只关闭当前最上层：先未保存确认，再优化对比，最后才是整个工坊。
+  handleEscape() {
+    if (!this.isOpen) return;
+    if (!this.confirmEl.classList.contains('hidden')) {
+      this.hideConfirm();
+      return;
+    }
+    if (!this.optimizeCompare.classList.contains('hidden')) {
+      this.cancelOptimization();
+      return;
+    }
+    this.close();
   }
 
   hideCompare() {

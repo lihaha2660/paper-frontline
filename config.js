@@ -40,7 +40,7 @@ export function getDifficulty(key) {
 }
 
 export const CONFIG = Object.freeze({
-  version: '1.2.0',
+  version: '1.3.0',
   // 竖屏优先：世界坐标 900×1600，蓝方在上、红方在下。
   world: { width: 900, height: 1600 },
   unitCap: 50,

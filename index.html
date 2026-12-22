@@ -20,7 +20,14 @@
   <meta name="twitter:title" content="纸上前线 · 涂鸦对战">
   <meta name="twitter:description" content="画自己的兵，压过这张纸。竖屏纸面涂鸦对战，免费开玩。">
   <meta name="twitter:image" content="https://lihaha2660.github.io/paper-frontline/og-card.png">
-  <link rel="icon" href="data:,">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="纸上前线">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -41,7 +48,7 @@
         <h3>纸面手绘</h3>
         <p>纸纹、土路、小河与树丛都是程序绘制的底纹。你的涂鸦只影响外观，不影响数值。</p>
       </div>
-      <div class="side-foot">平衡与手感优化版 v1.2</div>
+      <div class="side-foot">离线与细节优化版 v1.3</div>
     </aside>
 
     <div id="shell">
@@ -57,7 +64,7 @@
             <button id="btn-help" class="btn tiny icon-btn" type="button">帮助</button>
             <button id="btn-mute-top" class="btn tiny icon-btn" type="button">音效</button>
             <button id="btn-fit" class="btn tiny icon-btn hidden" type="button">复位</button>
-            <button id="btn-pause" class="btn tiny icon-btn" type="button">暂停</button>
+            <button id="btn-pause" class="btn tiny icon-btn" type="button" title="暂停 / 继续（空格或 P）">暂停</button>
           </div>
         </div>
         <div class="wall-row enemy-wall">
@@ -104,15 +111,15 @@
             <div class="selected-label">选中单位</div>
             <div class="selected-row">
               <span id="unit-info-text" class="unit-info-text">点选己方单位；按住拖动改道</span>
-              <button id="btn-upgrade" class="btn small upgrade-btn" type="button">升级 <span id="upgrade-cost">—</span></button>
+              <button id="btn-upgrade" class="btn small upgrade-btn" type="button" title="升级选中的单位（快捷键 U）">升级 <span id="upgrade-cost">—</span></button>
             </div>
           </div>
         </div>
         <div class="action-group">
-          <button id="btn-buy" class="btn action-btn" type="button"><span class="action-title">买坦克</span><span class="cost">3</span></button>
-          <button id="btn-fortress" class="btn action-btn" type="button"><span class="action-title">建堡垒</span><span class="cost">20</span></button>
-          <button id="btn-repair" class="btn action-btn" type="button" title="修墙：回复 10 点当前血量（不超过上限），消耗 8 资源"><span id="repair-label" class="action-title">修墙+10</span><span class="cost" id="repair-cost">8</span></button>
-          <button id="btn-fortify" class="btn action-btn" type="button" title="加固：提高 10 点血量上限并立即增加 10 点当前血量，消耗 20 资源"><span id="fortify-label" class="action-title">加固+10</span><span class="cost" id="fortify-cost">20</span></button>
+          <button id="btn-buy" class="btn action-btn" type="button" title="买坦克：3 资源（快捷键 1 或 B）"><span class="action-title">买坦克</span><span class="cost">3</span></button>
+          <button id="btn-fortress" class="btn action-btn" type="button" title="建堡垒：20 资源，点击己方半场放置（快捷键 2 或 F）"><span class="action-title">建堡垒</span><span class="cost">20</span></button>
+          <button id="btn-repair" class="btn action-btn" type="button" title="修墙：回复 10 点当前血量（不超过上限），消耗 8 资源（快捷键 3 或 R）"><span id="repair-label" class="action-title">修墙+10</span><span class="cost" id="repair-cost">8</span></button>
+          <button id="btn-fortify" class="btn action-btn" type="button" title="加固：提高 10 点血量上限并立即增加 10 点当前血量，消耗 20 资源（快捷键 4 或 G）"><span id="fortify-label" class="action-title">加固+10</span><span class="cost" id="fortify-cost">20</span></button>
         </div>
       </footer>
     </div>
@@ -129,17 +136,17 @@
       </div>
       <div class="side-card">
         <h3>操作</h3>
-        <p>按住己方单位拖出箭头改道；冷却时箭头会变灰并显示剩余秒数。滚轮或双指缩放；放大后右上会出现“复位视图”。</p>
+        <p>按住己方单位拖出箭头改道；冷却时箭头会变灰并显示剩余秒数。滚轮或双指缩放；放大后右上会出现“复位视图”。键盘：1 买兵、2 建堡垒、3 修墙、4 加固、U 升级、空格暂停、M 静音。</p>
       </div>
       <div class="side-foot">纸绘战场 · 自己画兵</div>
     </aside>
   </div>
 
-  <div id="start-overlay" class="overlay">
+  <div id="start-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="start-title">
     <div class="paper-card start-card">
       <button id="btn-mute-home" class="btn tiny home-mute" type="button">音效：开</button>
       <div class="brand-kicker">纸 上 战 场 · 涂 鸦 对 战</div>
-      <h1 class="brand-title">纸上前线</h1>
+      <h1 id="start-title" class="brand-title">纸上前线</h1>
       <p class="brand-sub">画自己的兵，压过这张纸。</p>
       <div class="feature-row">
         <span>竖屏上下对攻</span><span>每方 50 单位</span><span>拖拽改道</span><span>纸面涂鸦</span>
@@ -170,16 +177,16 @@
       <div class="quick-rules">
         <div><b>怎么打</b>：蓝方在上、我方在下。每 3 秒自动出兵，开局 14 资源，普通击杀 +1、已进阶坦克 +3。先拆掉对方城墙获胜；3 分钟到按剩余城墙比例判定，比例相同比击杀，再比造成的城墙伤害。</div>
         <div><b>怎么画</b>：单兵、城墙、堡垒都能画。一键优化会先展示前后对比再确认；贴图自动裁剪、加粗、加纸色描边。画只影响外观，不影响数值。</div>
-        <div><b>怎么操作</b>：点选己方单位可升级；按住己方单位拖箭头改道。买坦克 3、修墙 8（回 10 当前血）、加固 20（血量上限与当前血量各 +10）、建堡垒 20。困难 AI 会集火堡垒，试试用改道绕开正面夹击。</div>
+        <div><b>怎么操作</b>：点选己方单位可升级；按住己方单位拖箭头改道。买坦克 3、修墙 8（回 10 当前血）、加固 20（血量上限与当前血量各 +10）、建堡垒 20。键盘也能打：1 买兵、2 建堡垒、3 修墙、4 加固、U 升级、空格暂停、M 静音。困难 AI 会集火堡垒，试试用改道绕开正面夹击。</div>
       </div>
-      <div class="start-foot">v1.2 平衡与手感版 · 红方玩家 vs 蓝方 AI</div>
+      <div class="start-foot">v1.3 离线与细节版 · 红方玩家 vs 蓝方 AI</div>
     </div>
   </div>
 
-  <div id="pause-overlay" class="overlay hidden">
+  <div id="pause-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
     <div class="paper-card small-card">
       <div class="card-kicker">暂停</div>
-      <h2 class="card-title">战事暂歇</h2>
+      <h2 id="pause-title" class="card-title">战事暂歇</h2>
       <p class="card-note">兵还在原地等你。</p>
       <div class="card-actions vertical">
         <button id="btn-resume" class="btn primary" type="button">继续游戏</button>
@@ -191,10 +198,10 @@
     </div>
   </div>
 
-  <div id="help-overlay" class="overlay hidden">
+  <div id="help-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
     <div class="paper-card help-card">
       <div class="card-kicker">玩法说明</div>
-      <h2 class="card-title">纸上前线</h2>
+      <h2 id="help-title" class="card-title">纸上前线</h2>
       <div class="help-grid">
         <section>
           <h3>目标与难度</h3>
@@ -206,7 +213,7 @@
         </section>
         <section>
           <h3>操作</h3>
-          <p>点击己方红色单位选中；按住它拖出箭头即可改道，松开生效。拖动超过 12 个世界单位才算改道，放大后不会因手抖误触；冷却中箭头变灰并显示剩余秒数。空白处按住约 0.1 秒再拖动平移，滚轮或双指缩放。</p>
+          <p>点击己方红色单位选中；按住它拖出箭头即可改道，松开生效。拖动超过 12 个世界单位才算改道，放大后不会因手抖误触；冷却中箭头变灰并显示剩余秒数。空白处按住约 0.1 秒再拖动平移，滚轮或双指缩放。键盘快捷键：1 买兵、2 建堡垒、3 修墙、4 加固、U 升级、空格或 P 暂停、M 静音、Esc 取消 / 暂停。</p>
         </section>
         <section>
           <h3>升级与建造</h3>
@@ -227,7 +234,7 @@
     </div>
   </div>
 
-  <div id="end-overlay" class="overlay hidden">
+  <div id="end-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="end-title">
     <div class="paper-card end-card">
       <div id="end-kicker" class="card-kicker">战斗结束</div>
       <h2 id="end-title" class="card-title">胜利</h2>
@@ -237,6 +244,7 @@
       <div id="end-unlock" class="unlock-note hidden">已解锁普通难度！可以在首页或“换难度”里选择更强的对手。</div>
       <div class="end-actions">
         <button id="btn-again" class="btn primary" type="button">再来一局</button>
+        <button id="btn-copy-report" class="btn" type="button" title="复制本局纯文本战报，可直接发到群聊或社交平台">复制战报</button>
         <button id="btn-change-difficulty" class="btn" type="button">换难度</button>
         <button id="btn-end-menu" class="btn ghost" type="button">返回首页</button>
       </div>

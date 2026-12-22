@@ -653,7 +653,7 @@ button:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
   line-height: 1.5;
 }
 .end-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.end-actions .btn { flex: 1 1 108px; }
+.end-actions .btn { flex: 1 1 calc(50% - 4px); min-height: 44px; }
 
 .help-card { max-width: 780px; }
 .help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 22px; margin-top: 10px; }
@@ -1044,4 +1044,17 @@ input[type="range"] { flex: 1 1 auto; min-width: 60px; width: 100%; height: 44px
   .orientation-row > span { display: inline; }
   .orientation-row { justify-content: flex-start; }
   .tool-hint { display: none; }
+}
+
+/* ---------- 减少动态效果（系统级偏好） ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .shake, .bar.hurt, .resource-chip b.bump, .resource-chip.flash-red, #game-area.build-invalid #build-banner {
+    animation: none !important;
+  }
 }

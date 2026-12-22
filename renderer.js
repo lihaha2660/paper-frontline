@@ -44,6 +44,17 @@ export class Renderer {
     this._orderedUnits = [];
     this._frontlineVersion = -1;
     this._frontlinePoints = [];
+    // 系统开启“减少动态效果”时，关闭城墙受击抖动与己方标记呼吸闪烁。
+    this.reducedMotion = false;
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+        this.reducedMotion = !!mq.matches;
+        const onChange = (ev) => { this.reducedMotion = !!(ev && ev.matches); };
+        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+        else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+      }
+    } catch (_) { /* ignore */ }
   }
 
   setCustomSkins(docs) {
@@ -395,7 +406,7 @@ export class Renderer {
       const h = castle.height;
       const x = castle.x;
       const y = castle.y;
-      const jiggle = flash > 0 ? Math.sin(flash * 120) * 3 : 0;
+      const jiggle = flash > 0 && !this.reducedMotion ? Math.sin(flash * 120) * 3 : 0;
 
       ctx.save();
       ctx.translate(jiggle, 0);
@@ -409,7 +420,8 @@ export class Renderer {
       ctx.globalAlpha = 1;
       ctx.drawImage(sprite, x, y, w, h);
 
-      if (flash > 0) {
+      // 减少动态效果：受击仍由血条/数值反馈，不再叠加随时间衰减的整墙红闪。
+      if (flash > 0 && !this.reducedMotion) {
         const a = clamp(flash / 0.32, 0, 1);
         ctx.globalCompositeOperation = 'source-over';
         roundedRect(ctx, x - 2, y - 2, w + 4, h + 4, 16);
@@ -427,7 +439,7 @@ export class Renderer {
 
   drawOwnMarker(ctx, state, ui) {
     const c = state.castles[TEAM.RED];
-    const highlight = state.time < 3 ? 0.72 + 0.28 * Math.sin(state.time * 10) : 1;
+    const highlight = state.time < 3 && !this.reducedMotion ? 0.72 + 0.28 * Math.sin(state.time * 10) : 1;
     const x = c.x + c.width - 146;
     const y = c.y - 86;
     ctx.save();
@@ -551,7 +563,7 @@ export class Renderer {
       }
 
       ctx.save();
-      if (u.hitFlash > 0) ctx.filter = 'brightness(1.85) saturate(0.55)';
+      if (u.hitFlash > 0 && !this.reducedMotion) ctx.filter = 'brightness(1.85) saturate(0.55)';
       ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
       ctx.restore();
 
