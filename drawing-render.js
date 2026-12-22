@@ -410,11 +410,59 @@ function rotateForOrientation(source, orientation) {
   return source;
 }
 
+/* ---------- 烘焙缓存（LRU）----------
+ * bakeDoc 包含裁剪、重采样和 20 次轮廓扩散，低端手机上每次可感知。
+ * 用“朝向 + 笔画几何/颜色/笔宽”的内容指纹做键：内容没变直接复用整张成品贴图；
+ * 撤销回到旧状态、工坊预览与战场应用同一份涂鸦、重复保存都能命中缓存。 */
+const BAKE_CACHE_LIMIT = 16;
+const bakeCache = new Map();
+
+function bakeFingerprint(doc, kind) {
+  let h1 = 2166136261;
+  let h2 = 3735928559;
+  const mix = (value) => {
+    const v = value >>> 0;
+    h1 = Math.imul(h1 ^ v, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ (v + 0x9e3779b9 + (h2 << 6) + (h2 >>> 2)), 2246822519) >>> 0;
+  };
+  const str = (text) => {
+    for (let i = 0; i < text.length; i++) mix(text.charCodeAt(i));
+    mix(31);
+  };
+  const num = (n) => {
+    const q = Math.round((Number.isFinite(n) ? n : 0) * 1000);
+    mix(q & 0xffffffff);
+    mix(Math.floor(q / 4294967296));
+    mix(23);
+  };
+  str(kind); str(doc.orientation || 'up'); num(doc.width); num(doc.height);
+  const strokes = doc.strokes || [];
+  num(strokes.length);
+  for (const s of strokes) {
+    str(s.tool || 'pen'); str(String(s.color || '')); num(s.width || 0);
+    const pts = s.points || [];
+    num(pts.length);
+    for (const p of pts) { num(p.x); num(p.y); }
+  }
+  return `${kind}:${h1.toString(36)}:${h2.toString(36)}`;
+}
+
+export function clearBakeCache() {
+  bakeCache.clear();
+}
+
 // 把矢量涂鸦烘焙成战场贴图：按实际墨迹包围盒裁剪 + 8% 留白 + 等比缩放 +
 // 最小笔画宽度 + 纸色描边。只影响外观，不影响碰撞、血量或攻击。
 export function bakeDoc(doc, kind) {
   if (!doc || !hasInk(doc)) return null;
   const def = SKIN_DEFS[kind] || SKIN_DEFS.unit;
+  const cacheKey = bakeFingerprint(doc, def.key);
+  if (bakeCache.has(cacheKey)) {
+    const hit = bakeCache.get(cacheKey);
+    bakeCache.delete(cacheKey);
+    bakeCache.set(cacheKey, hit);
+    return hit;
+  }
   const { width, height } = skinBakeSize(def.key);
   const bounds = inkBounds(doc.strokes);
   if (!bounds) return null;
@@ -452,7 +500,12 @@ export function bakeDoc(doc, kind) {
   const ctx = canvas.getContext('2d');
   drawStrokes(ctx, adjusted, { minWidth: minW });
   const oriented = def.key === 'unit' ? rotateForOrientation(canvas, doc.orientation) : canvas;
-  return addOutline(oriented, 'rgba(248,238,219,0.97)', def.halo);
+  const baked = addOutline(oriented, 'rgba(248,238,219,0.97)', def.halo);
+  bakeCache.set(cacheKey, baked);
+  while (bakeCache.size > BAKE_CACHE_LIMIT) {
+    bakeCache.delete(bakeCache.keys().next().value);
+  }
+  return baked;
 }
 
 export function paintGuideCanvas(canvas, doc, guideSprite, paperCanvas, showGuide) {

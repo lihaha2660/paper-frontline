@@ -4,8 +4,10 @@ import {
   stepGame,
   purchaseUnit,
   upgradeUnit,
-  upgradeWall,
-  wallUpgradeQuote,
+  repairWall,
+  fortifyWall,
+  wallRepairQuote,
+  wallFortifyQuote,
   canPlaceFortress,
   placeFortress,
   issueOrder,
@@ -35,9 +37,9 @@ function formatTime(seconds, roundUp = false) {
 }
 
 const DIFFICULTY_DESCRIPTIONS = {
-  easy: '首局推荐 · AI 出兵更慢，90 秒后才在后方建堡垒。',
-  normal: 'AI 3.5 秒出兵，45 秒后可建 2 座堡垒。',
-  hard: 'AI 3 秒出兵并优先集火你的堡垒，最多 3 座。',
+  easy: '首局推荐 · AI 3.6 秒出兵，90 秒后才在后方建堡垒。',
+  normal: 'AI 3.1 秒出兵，26 秒后开始建 2 座堡垒；纯买兵会被拖入时间判定。',
+  hard: 'AI 2.8 秒出兵，会优先集火你的堡垒，并让受损前排撤回休整。',
 };
 
 const canvas = $('game-canvas');
@@ -82,6 +84,11 @@ let lastRedHitCount = 0;
 let lastBlueHitCount = 0;
 let prevRedResource = state.resources[RED];
 const pointers = new Map();
+const HUD_INTERVAL = 100;
+let clockNow = performance.now();
+let lastHudAt = -Infinity;
+let pauseAt = null;
+let lastDragCooldown = 0;
 
 const textCache = new Map();
 function setText(id, value) {
@@ -194,6 +201,7 @@ const workshop = new DrawingWorkshop({
   onClose: () => {
     mode = workshopReturnMode;
     accumulator = 0;
+    if (mode === 'playing') notifyPausedDuration();
   },
   onNotify: (message) => showToast(message),
   // 预览始终按正常全图视野下的战场尺寸，不随玩家临时放大/缩小而漂移。
@@ -207,7 +215,7 @@ function applySavedSkins() {
 function cancelBuildMode() {
   buildMode = false;
   pendingBuild = null;
-  updateHud();
+  updateHud(true);
 }
 
 function resetFeedbackTracking() {
@@ -222,9 +230,28 @@ function resetFeedbackTracking() {
   reportEl.classList.remove('show');
   vignetteEl.classList.remove('active');
   gameArea.classList.remove('build-invalid');
+  pauseAt = null;
 }
 
-function updateHud() {
+function markPausedAt() {
+  if (pauseAt === null) pauseAt = Date.now();
+}
+
+// 暂停/切后台超过 5 分钟后回来，明确告诉玩家暂停了多久，避免以为画面卡死。
+function notifyPausedDuration() {
+  if (pauseAt === null) return;
+  const elapsed = Math.max(0, Date.now() - pauseAt);
+  pauseAt = null;
+  if (elapsed >= 5 * 60 * 1000) {
+    showToast(`已暂停 ${Math.floor(elapsed / 60000)} 分钟，战局从刚才的位置继续`, 3400);
+  }
+}
+
+function updateHud(force = false) {
+  // HUD 以 10Hz 刷新（大数字、资源、按钮状态）；Canvas 仍然每帧 60fps 渲染。
+  // 交互事件用 updateHud(true) 立即同步，避免点击后等待下一次节拍。
+  if (!force && clockNow - lastHudAt < HUD_INTERVAL) return;
+  lastHudAt = clockNow;
   const red = state.castles[RED];
   const blue = state.castles[BLUE];
   const redFill = $('red-hp-fill');
@@ -307,31 +334,38 @@ function updateHud() {
   buildBanner.classList.toggle('hidden', !buildMode);
   $('app').classList.toggle('building', buildMode);
 
-  // 修墙/加固按钮：倒墙、结算、满血、资源不足均有正确文案与状态。
-  const btnWall = $('btn-wall');
+  // 修墙 / 加固是两个独立动作：修墙只回血，加固只提升血量上限并同步加当前血量。
+  const btnRepair = $('btn-repair');
+  const btnFortify = $('btn-fortify');
+  const repairQuote = mode === 'ended' ? null : wallRepairQuote(state, RED);
+  const fortifyQuote = mode === 'ended' ? null : wallFortifyQuote(state, RED);
   if (red.hp <= 0) {
-    setText('wall-label', '城墙已倒');
-    setText('wall-cost', '—');
-    btnWall.disabled = true;
-    btnWall.classList.remove('is-short');
+    setText('repair-label', '城墙已倒');
+    setText('repair-cost', '—');
+    setText('fortify-label', '城墙已倒');
+    setText('fortify-cost', '—');
+    btnRepair.disabled = true;
+    btnFortify.disabled = true;
+    btnRepair.classList.remove('is-short');
+    btnFortify.classList.remove('is-short');
   } else if (state.phase === 'ended') {
-    setText('wall-label', '对局结束');
-    setText('wall-cost', '—');
-    btnWall.disabled = true;
-    btnWall.classList.remove('is-short');
+    setText('repair-label', '修墙');
+    setText('fortify-label', '加固');
+    setText('repair-cost', '—');
+    setText('fortify-cost', '—');
+    btnRepair.disabled = true;
+    btnFortify.disabled = true;
+    btnRepair.classList.remove('is-short');
+    btnFortify.classList.remove('is-short');
   } else {
-    const quote = wallUpgradeQuote(state, RED);
-    if (!quote) {
-      setText('wall-label', '城墙已满');
-      setText('wall-cost', '—');
-      btnWall.disabled = true;
-      btnWall.classList.remove('is-short');
-    } else {
-      setText('wall-label', quote.kind === 'heal' ? `修墙 +${quote.amount}` : `加固 +${quote.amount}`);
-      setText('wall-cost', quote.cost);
-      btnWall.disabled = !canAct;
-      btnWall.classList.toggle('is-short', canAct && state.resources[RED] < quote.cost);
-    }
+    setText('repair-label', repairQuote ? `修墙+${repairQuote.amount}` : '修墙');
+    setText('repair-cost', repairQuote ? repairQuote.cost : '—');
+    btnRepair.disabled = !canAct || !repairQuote;
+    btnRepair.classList.toggle('is-short', canAct && !!repairQuote && state.resources[RED] < repairQuote.cost);
+    setText('fortify-label', fortifyQuote ? `加固+${fortifyQuote.amount}` : '加固');
+    setText('fortify-cost', fortifyQuote ? fortifyQuote.cost : '—');
+    btnFortify.disabled = !canAct || !fortifyQuote;
+    btnFortify.classList.toggle('is-short', canAct && !!fortifyQuote && state.resources[RED] < fortifyQuote.cost);
   }
 }
 
@@ -368,7 +402,7 @@ function newBattle(requestedDifficulty = settings.difficulty) {
   sound.unlock();
   renderer.fitCamera();
   refreshDifficultyUi();
-  updateHud();
+  updateHud(true);
 }
 
 function toMenu() {
@@ -382,12 +416,13 @@ function toMenu() {
   showOverlay(startOverlay);
   renderer.fitCamera();
   refreshDifficultyUi();
-  updateHud();
+  updateHud(true);
 }
 
 function pauseGame() {
   if (mode !== 'playing') return;
   mode = 'paused';
+  markPausedAt();
   buildMode = false;
   pendingBuild = null;
   drag = null;
@@ -395,7 +430,7 @@ function pauseGame() {
   pinch = null;
   pointers.clear();
   showOverlay(pauseOverlay);
-  updateHud();
+  updateHud(true);
 }
 
 function resumeGame() {
@@ -403,11 +438,13 @@ function resumeGame() {
   mode = 'playing';
   hideOverlay(pauseOverlay);
   accumulator = 0;
-  updateHud();
+  notifyPausedDuration();
+  updateHud(true);
 }
 
 function openHelp(returnMode) {
   if (mode !== 'playing' && mode !== 'paused' && mode !== 'menu') return;
+  if (mode === 'playing') markPausedAt();
   helpReturnMode = returnMode || mode;
   mode = 'help';
   buildMode = false;
@@ -417,18 +454,22 @@ function openHelp(returnMode) {
   pinch = null;
   pointers.clear();
   showOverlay(helpOverlay);
-  updateHud();
+  updateHud(true);
 }
 
 function closeHelp() {
   hideOverlay(helpOverlay);
   mode = helpReturnMode;
   accumulator = 0;
-  updateHud();
+  if (mode === 'playing') notifyPausedDuration();
+  updateHud(true);
 }
 
 function openWorkshop() {
-  if (mode === 'playing') workshopReturnMode = 'playing';
+  if (mode === 'playing') {
+    workshopReturnMode = 'playing';
+    markPausedAt();
+  }
   else if (mode === 'paused') workshopReturnMode = 'paused';
   else if (mode === 'menu') workshopReturnMode = 'menu';
   else return;
@@ -440,7 +481,7 @@ function openWorkshop() {
   pendingBuild = null;
   pointers.clear();
   workshop.open('unit');
-  updateHud();
+  updateHud(true);
 }
 
 function deriveInsight(newlyUnlocked) {
@@ -465,7 +506,7 @@ function deriveInsight(newlyUnlocked) {
       return `你主动购买坦克的次数太少了（本局 ${s.bought[RED]} 次），击杀得的资源记得及时花出去。`;
     }
     if (s.wallUpgrades[RED] === 0 && red.hp <= 0) {
-      return '城墙被一路拆掉时，花 10 资源修墙能拖出翻盘时间。';
+      return '城墙被一路拆掉时，花 8 资源修墙（+10 血）能拖出翻盘时间；资源有余还可加固上限。';
     }
     if (s.castleDamage[RED] < 100) {
       return `你对蓝方城墙只造成了 ${Math.round(s.castleDamage[RED])} 点伤害，试试拖拽改道绕开正面，集中火力攻城。`;
@@ -540,6 +581,7 @@ function handleGameEnded() {
   sound.play(state.winner === RED ? 'win' : (state.winner === BLUE ? 'lose' : 'draw'));
   showEndOverlay(newlyUnlocked);
   refreshDifficultyUi();
+  updateHud(true);
 }
 
 function drainFeedback() {
@@ -567,7 +609,7 @@ $('btn-buy').addEventListener('click', () => {
     return;
   }
   if (purchaseUnit(state, RED)) sound.play('buy');
-  updateHud();
+  updateHud(true);
 });
 
 $('btn-upgrade').addEventListener('click', () => {
@@ -585,23 +627,42 @@ $('btn-upgrade').addEventListener('click', () => {
     sound.play('upgrade');
     showToast(`升级成功！Lv.${unit.level} · 攻 ${unit.atk}`, 1700);
   }
-  updateHud();
+  updateHud(true);
 });
 
-$('btn-wall').addEventListener('click', () => {
+$('btn-repair').addEventListener('click', () => {
   if (mode !== 'playing' || state.phase !== 'playing') return;
+  const btn = $('btn-repair');
   if (state.castles[RED].hp <= 0) return;
-  const quote = wallUpgradeQuote(state, RED);
-  if (!quote) { showToast('城墙已到上限'); return; }
+  const quote = wallRepairQuote(state, RED);
+  if (!quote) { showToast('城墙满血，不需要修墙'); return; }
   if (state.resources[RED] < quote.cost) {
-    deny(`资源不足，修墙需要 ${quote.cost} 资源`, $('btn-wall'));
+    deny(`资源不足，修墙需要 ${quote.cost} 资源（回复 ${quote.amount} 点）`, btn);
     return;
   }
-  if (upgradeWall(state, RED)) {
+  if (repairWall(state, RED)) {
     sound.play('repair');
-    showToast(quote.kind === 'heal' ? `城墙修复 +${quote.amount}` : `城墙加固 +${quote.amount}`, 1700);
+    showToast(`城墙修复 +${quote.amount}`, 1700);
   }
-  updateHud();
+  updateHud(true);
+});
+
+$('btn-fortify').addEventListener('click', () => {
+  if (mode !== 'playing' || state.phase !== 'playing') return;
+  const btn = $('btn-fortify');
+  const castle = state.castles[RED];
+  if (castle.hp <= 0) return;
+  const quote = wallFortifyQuote(state, RED);
+  if (!quote) { showToast('城墙血量上限已达最高'); return; }
+  if (state.resources[RED] < quote.cost) {
+    deny(`资源不足，加固需要 ${quote.cost} 资源（上限 +${quote.amount}、当前血量 +${quote.amount}）`, btn);
+    return;
+  }
+  if (fortifyWall(state, RED)) {
+    sound.play('build');
+    showToast(`城墙加固：上限 +${quote.amount}，当前血量 +${quote.amount}（${castle.maxHp}）`, 1900);
+  }
+  updateHud(true);
 });
 
 $('btn-fortress').addEventListener('click', () => {
@@ -617,13 +678,13 @@ $('btn-fortress').addEventListener('click', () => {
   buildMode = true;
   pendingBuild = null;
   drag = null;
-  updateHud();
+  updateHud(true);
 });
 
 $('btn-fit').addEventListener('click', () => {
   renderer.fitCamera();
   if (lastScreenPointer) updateLastPointer(lastScreenPointer);
-  updateHud();
+  updateHud(true);
 });
 
 $('btn-pause').addEventListener('click', () => {
@@ -680,8 +741,9 @@ function updateLastPointer(screen) {
 
 function findOwnUnitAt(screen) {
   const p = renderer.screenToWorld(screen.x, screen.y);
-  // 热区直径约 52 CSS px，显示约 32px；多个候选时严格取离触点最近者。
-  const reach = Math.max(CONFIG.unit.radius * 1.8, 26 / renderer.camera.zoom);
+  // 放宽触控热区：世界半径 2.4 倍单位半径（约 65 世界单位），并保证全图时至少 30 CSS px。
+  // 视觉大小不变，只提高手指点选命中率；多个候选时严格取离触点最近者。
+  const reach = Math.max(CONFIG.unit.radius * 2.4, 30 / renderer.camera.zoom);
   let best = null;
   let bestD = Infinity;
   for (const u of state.units) {
@@ -756,6 +818,7 @@ function onPointerDown(e) {
     pan = {
       pointerId: e.pointerId, button: 1,
       startX: screen.x, startY: screen.y, lastX: screen.x, lastY: screen.y,
+      active: true, startedAt: performance.now(),
       moved: false, deselectOnTap: false,
     };
     return;
@@ -775,13 +838,16 @@ function onPointerDown(e) {
       startX: screen.x, startY: screen.y,
       x: world.x, y: world.y, moved: false,
     };
-    updateHud();
+    updateHud(true);
     return;
   }
 
   pan = {
     pointerId: e.pointerId, button: e.button,
     startX: screen.x, startY: screen.y, lastX: screen.x, lastY: screen.y,
+    // 未点中单位时不立即平移：先等待 110ms，期间只允许点击/取消选中；
+    // 若手指明确横移超过 18px 则视为有意平移，立即生效，不拖泥带水。
+    active: false, startedAt: performance.now(),
     moved: false, deselectOnTap: e.button === 0,
   };
 }
@@ -807,15 +873,31 @@ function onPointerMove(e) {
     const world = renderer.screenToWorld(screen.x, screen.y);
     drag.x = clamp(world.x, 12, CONFIG.world.width - 12);
     drag.y = clamp(world.y, 12, CONFIG.world.height - 12);
-    if (Math.hypot(screen.x - drag.startX, screen.y - drag.startY) > 6) drag.moved = true;
+    // 改道阈值用世界坐标：无论放大到多少倍，都必须真实拖出 12 个世界单位，避免手抖误触改道。
+    const zoom = renderer.camera.zoom;
+    const worldDx = (screen.x - drag.startX) / zoom;
+    const worldDy = (screen.y - drag.startY) / zoom;
+    if (Math.hypot(worldDx, worldDy) > 12) drag.moved = true;
     return;
   }
   if (pan && pan.pointerId === e.pointerId) {
+    if (!pan.active) {
+      const dist = Math.hypot(screen.x - pan.startX, screen.y - pan.startY);
+      const elapsed = performance.now() - pan.startedAt;
+      if (dist >= 18 || (elapsed >= 110 && dist > 4)) {
+        pan.active = true;
+        // 从激活这一刻开始计位移，避免把手势起始段一次性跳过去。
+        pan.lastX = screen.x;
+        pan.lastY = screen.y;
+      } else {
+        return;
+      }
+    }
     const dx = screen.x - pan.lastX;
     const dy = screen.y - pan.lastY;
     pan.lastX = screen.x;
     pan.lastY = screen.y;
-    if (Math.hypot(screen.x - pan.startX, screen.y - pan.startY) > 3) pan.moved = true;
+    if (dx !== 0 || dy !== 0) pan.moved = true;
     renderer.panBy(dx, dy);
   }
 }
@@ -843,7 +925,7 @@ function finishPointer(e, cancelled) {
         buildMode = false;
         sound.play('build');
         showToast('堡垒已建成');
-        updateHud();
+        updateHud(true);
       } else {
         showToast(result.reason || '这里不能建造');
         retrigger(gameArea, 'build-invalid', 360);
@@ -861,11 +943,15 @@ function finishPointer(e, cancelled) {
     drag = null;
     if (!cancelled && order.moved) {
       const ok = issueOrder(state, order.unitId, order.x, order.y, RED);
-      if (!ok) showToast('改道冷却中，稍等片刻');
+      if (!ok) {
+        const unit = state.units.find((u) => u.id === order.unitId);
+        const remain = unit && unit.orderCooldown > 0 ? `${unit.orderCooldown.toFixed(1)}s 后可再次改道` : '稍等片刻';
+        showToast(`改道冷却中，${remain}`, 1800);
+      }
     }
     pointers.delete(e.pointerId);
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    updateHud();
+    updateHud(true);
     return;
   }
 
@@ -874,7 +960,7 @@ function finishPointer(e, cancelled) {
     pan = null;
     if (!cancelled && !p.moved && p.deselectOnTap) {
       selectedUnitId = null;
-      updateHud();
+      updateHud(true);
     }
     pointers.delete(e.pointerId);
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
@@ -908,6 +994,7 @@ canvas.addEventListener('pointerleave', () => {
 
 /* ---------- 主循环 ---------- */
 function tick(now) {
+  clockNow = now;
   const frameDt = Math.min(0.12, Math.max(0, (now - lastFrame) / 1000));
   lastFrame = now;
 
@@ -942,13 +1029,19 @@ function tick(now) {
     }
   }
 
+  // 拖动中显示“能否立即改道”：冷却中箭头变灰虚线并标出剩余秒数。
+  let dragCooldown = 0;
+  if (drag) {
+    const draggedUnit = state.units.find((u) => u.id === drag.unitId);
+    if (draggedUnit) dragCooldown = Math.max(0, draggedUnit.orderCooldown || 0);
+  }
   renderer.render(state, {
     selectedUnitId,
-    drag: drag && drag.moved ? { unitId: drag.unitId, x: drag.x, y: drag.y } : null,
+    drag: drag && drag.moved ? { unitId: drag.unitId, x: drag.x, y: drag.y, cooldown: dragCooldown } : null,
     buildGhost,
     buildMode,
   });
-  updateHud();
+  updateHud(false);
   requestAnimationFrame(tick);
 }
 
@@ -973,6 +1066,6 @@ window.addEventListener('orientationchange', () => setTimeout(fullResize, 120));
 refreshDifficultyUi();
 updateMuteUi();
 showOverlay(startOverlay);
-updateHud();
+updateHud(true);
 lastFrame = performance.now();
 requestAnimationFrame(tick);

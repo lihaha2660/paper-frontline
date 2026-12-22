@@ -7,6 +7,8 @@ export const SKIN_DEFS = Object.freeze({
 export const SKIN_KINDS = Object.keys(SKIN_DEFS);
 export const ORIENTATIONS = Object.freeze(['up', 'down', 'left', 'right']);
 export const ORIENTATION_LABELS = Object.freeze({ up: '上', down: '下', left: '左', right: '右' });
+// 单幅涂鸦的硬上限；工坊据此显示实时额度与 80% 预警，绘制时也不再静默超限。
+export const INK_LIMITS = Object.freeze({ maxStrokes: 220, maxPointsPerStroke: 4000, maxTotalPoints: 30000 });
 
 export function createDoc(kind) {
   const def = SKIN_DEFS[kind] || SKIN_DEFS.unit;
@@ -45,6 +47,26 @@ export function countPoints(doc) {
   let n = 0;
   for (const s of doc.strokes || []) n += (s.points || []).length;
   return n;
+}
+
+export function countStrokes(doc) {
+  return (doc && Array.isArray(doc.strokes)) ? doc.strokes.length : 0;
+}
+
+// 工坊额度条：点数或笔数任一接近上限都会进入预警。
+export function inkQuota(doc) {
+  const points = countPoints(doc);
+  const strokes = countStrokes(doc);
+  const pointsRatio = points / INK_LIMITS.maxTotalPoints;
+  const strokesRatio = strokes / INK_LIMITS.maxStrokes;
+  const ratio = Math.max(pointsRatio, strokesRatio);
+  return {
+    points, strokes,
+    maxPoints: INK_LIMITS.maxTotalPoints,
+    maxStrokes: INK_LIMITS.maxStrokes,
+    ratio,
+    level: ratio >= 1 ? 'full' : (ratio >= 0.8 ? 'near' : 'ok'),
+  };
 }
 
 export function inkBounds(strokes) {
@@ -303,16 +325,20 @@ export function sanitizeDoc(raw, kind) {
   const orientation = def.key === 'unit' && ORIENTATIONS.includes(raw.orientation) ? raw.orientation : 'up';
   const strokes = [];
   let totalPoints = 0;
-  for (const s of raw.strokes.slice(0, 220)) {
+  for (const s of raw.strokes.slice(0, INK_LIMITS.maxStrokes)) {
     if (!s || typeof s !== 'object' || !Array.isArray(s.points)) continue;
     const points = [];
-    for (const p of s.points.slice(0, 4000)) {
+    for (const p of s.points.slice(0, INK_LIMITS.maxPointsPerStroke)) {
       if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
       points.push(isLegacyWall ? migrateOldWallPoints(p, raw.width, raw.height, def.width, def.height) : { x: p.x, y: p.y });
     }
-    totalPoints += points.length;
-    if (totalPoints > 30000) break;
     if (!points.length) continue;
+    // 严格守住总点数上限：只截取还能容纳的尾部点数，不静默丢整幅或让总量超标。
+    if (totalPoints + points.length > INK_LIMITS.maxTotalPoints) {
+      points.length = INK_LIMITS.maxTotalPoints - totalPoints;
+      if (!points.length) break;
+    }
+    totalPoints += points.length;
     strokes.push({
       tool: s.tool === 'eraser' ? 'eraser' : 'pen',
       color: typeof s.color === 'string' ? s.color.slice(0, 24) : '#2b2218',

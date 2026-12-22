@@ -1,14 +1,16 @@
 import { CONFIG, TEAM, getDifficulty, nextUpgradeInfo } from './config.js';
 import {
   canPlaceFortress,
+  fortifyWall,
   issueOrder,
   placeFortress,
   purchaseUnit,
   pushReport,
+  repairWall,
   unitCount,
   upgradeUnit,
-  upgradeWall,
-  wallUpgradeQuote,
+  wallFortifyQuote,
+  wallRepairQuote,
 } from './simulation.js';
 
 const AI_TEAM = TEAM.BLUE;
@@ -17,12 +19,10 @@ function aiUnits(state) {
   return state.units.filter((u) => u.team === AI_TEAM);
 }
 
-function findFortressSpot(state) {
-  const diff = getDifficulty(state.difficulty);
+function findFortressSpot(state, diff) {
   const existing = state.fortresses.filter((f) => f.team === AI_TEAM).length;
   if (existing >= diff.aiFortressMax) return null;
   for (const c of diff.aiFortressSpots) {
-    // 优先选择还没有被占用的规划位。
     const occupied = state.fortresses.some((f) =>
       Math.hypot(f.x - c.x, f.y - c.y) < CONFIG.fortress.width * 0.95);
     if (occupied) continue;
@@ -34,70 +34,107 @@ function findFortressSpot(state) {
 function upgradeTarget(units, diff) {
   const upgradable = units.filter((u) => u.level < diff.aiMaxUpgradeLevel);
   if (!upgradable.length) return null;
-  // 先把更多单位升到 Lv.1（3 资源换 +1 攻 +3 血），比把全部资源堆在一辆上更划算。
-  upgradable.sort((a, b) => (a.level - b.level) || (b.y - a.y));
+  // 富余资源优先投给最靠近前线的单位；同级时把低等级先拉到 Lv.1 更划算。
+  upgradable.sort((a, b) => (b.y - a.y) || (a.level - b.level) || (a.id - b.id));
   return upgradable[0];
 }
 
-function chooseGoal(state) {
-  const diff = getDifficulty(state.difficulty);
-  const units = aiUnits(state);
-  const count = units.length;
+// 预算制 AI：软兵力阈值只决定资源优先级，不与“为堡垒攒钱”互斥。
+// 返回 null 表示本决策刻有明确储蓄目标（等 20 资源建堡垒）或资源不足，不乱花。
+function aiBudget(state, diff) {
+  const res = state.resources[AI_TEAM];
+  const units = unitCount(state, AI_TEAM);
+  const forts = state.fortresses.filter((f) => f.team === AI_TEAM).length;
+  const fortReady = state.time >= diff.aiFortressUnlock && forts < diff.aiFortressMax;
+  const spot = fortReady ? findFortressSpot(state, diff) : null;
+
+  // 1) 城墙告急时优先回血（修墙归修墙，不再和加固混在一起）。
   const castle = state.castles[AI_TEAM];
-
-  const fortressCount = state.fortresses.filter((f) => f.team === AI_TEAM).length;
-  const fortUnlocked = state.time >= diff.aiFortressUnlock && fortressCount < diff.aiFortressMax;
-  const spot = fortUnlocked ? findFortressSpot(state) : null;
-  // 堡垒窗口一到，先攒够 20 资源再建；攒钱期间不再乱花。
-  if (spot && state.resources[AI_TEAM] >= 14) return { type: 'fortress', cost: CONFIG.fortress.cost, spot };
-
-  const wallQuote = wallUpgradeQuote(state, AI_TEAM);
-  if (wallQuote && castle.hp < castle.maxHp * 0.68 && state.resources[AI_TEAM] >= wallQuote.cost) {
-    return { type: 'wall', cost: wallQuote.cost };
+  const repairQuote = wallRepairQuote(state, AI_TEAM);
+  if (repairQuote && castle.hp < castle.maxHp * 0.5 && res >= repairQuote.cost) {
+    return { type: 'repair', cost: repairQuote.cost };
   }
 
-  // 不同难度先保证一定规模的部队，再开始把余钱用于升级。
-  const wantMoreUnits = count < diff.aiArmyTarget && unitCount(state, AI_TEAM) < CONFIG.unitCap;
-  if (wantMoreUnits) {
-    if (state.resources[AI_TEAM] >= CONFIG.purchaseCost) return { type: 'buy', cost: CONFIG.purchaseCost };
-    // 还没到部队规模目标时，不为升级攒钱；但堡垒窗口临近时保留余钱。
-    if (spot) return null;
+  // 2) 堡垒预算：一到解锁时间就为下一座堡垒留钱，但兵力低于保底规模时仍优先补兵。
+  //    这样“补兵”和“建堡垒”按资源预算串行推进，不会因持续买兵而永远攒不够 20。
+  if (spot) {
+    if (res >= CONFIG.fortress.cost) return { type: 'fortress', cost: CONFIG.fortress.cost, spot };
+    if (units < diff.aiMinArmy) return res >= CONFIG.purchaseCost ? { type: 'buy', cost: CONFIG.purchaseCost } : null;
+    // 兵力已达保底：为堡垒储蓄，停止零散消费。若城墙半血以下且差一点钱，可先修墙。
+    if (repairQuote && castle.hp < castle.maxHp * 0.72 && res >= repairQuote.cost && res < CONFIG.fortress.cost - 2) {
+      return { type: 'repair', cost: repairQuote.cost };
+    }
     return null;
   }
 
-  const target = upgradeTarget(units, diff);
+  // 3) 先保证能打：兵力低于软阈值时，资源只用于补兵。
+  if (units < diff.aiSoftArmyTarget) {
+    return res >= CONFIG.purchaseCost ? { type: 'buy', cost: CONFIG.purchaseCost } : null;
+  }
+
+  // 4) 有余钱且墙不安稳时考虑加固上限（不是必须，资源多余才做）。
+  const fortifyQuote = wallFortifyQuote(state, AI_TEAM);
+  if (fortifyQuote && res >= fortifyQuote.cost + 6 && units >= diff.aiSoftArmyTarget + 2) {
+    return { type: 'fortify', cost: fortifyQuote.cost };
+  }
+
+  // 5) 富余资源升级前沿单位（各难度有等级上限，避免无底洞式囤积）。
+  const target = upgradeTarget(aiUnits(state), diff);
   if (target) {
     const info = nextUpgradeInfo(target.level);
-    return { type: 'upgrade', unitId: target.id, cost: info.cost };
+    // 升级款不够时先把钱存着，不因 3 费买兵而永远升不起。
+    if (res >= info.cost) return { type: 'upgrade', unitId: target.id, cost: info.cost };
+    if (res >= info.cost + CONFIG.purchaseCost) return { type: 'buy', cost: CONFIG.purchaseCost };
+    return null;
   }
-  if (count < CONFIG.unitCap) return { type: 'buy', cost: CONFIG.purchaseCost };
-  if (spot) return { type: 'fortress', cost: CONFIG.fortress.cost, spot };
-  if (wallQuote) return { type: 'wall', cost: wallQuote.cost };
-  return null;
+  return res >= CONFIG.purchaseCost ? { type: 'buy', cost: CONFIG.purchaseCost } : null;
 }
 
 function executeGoal(state, goal) {
   if (goal.type === 'buy') return purchaseUnit(state, AI_TEAM);
   if (goal.type === 'fortress') {
-    const spot = goal.spot || findFortressSpot(state);
-    if (!spot) return false;
-    return placeFortress(state, AI_TEAM, spot.x, spot.y).ok;
+    if (!goal.spot) return false;
+    return placeFortress(state, AI_TEAM, goal.spot.x, goal.spot.y).ok;
   }
   if (goal.type === 'upgrade') return upgradeUnit(state, goal.unitId, AI_TEAM);
-  if (goal.type === 'wall') return upgradeWall(state, AI_TEAM);
+  if (goal.type === 'repair') return repairWall(state, AI_TEAM);
+  if (goal.type === 'fortify') return fortifyWall(state, AI_TEAM);
   return false;
 }
 
-function aiSpend(state) {
-  const goal = chooseGoal(state);
+function aiSpend(state, diff) {
+  const goal = aiBudget(state, diff);
   state.aiGoal = goal;
   if (!goal) return;
-  if (state.resources[AI_TEAM] < goal.cost) return;
   executeGoal(state, goal);
 }
 
-function aiFlank(state) {
-  const diff = getDifficulty(state.difficulty);
+// 困难档会看战线：己方最前 5 个中有超过半数血量低于 40% 时，受损前排撤向己方堡垒休整。
+// 使用与玩家相同的 issueOrder；撤退指令期间不主动攻击，到达后自动恢复前压。
+function aiTactics(state, diff, dt) {
+  state.aiRetreatCooldown = Math.max(0, state.aiRetreatCooldown - dt);
+  if (!diff.aiRetreat || state.aiRetreatCooldown > 0) return;
+  const ownForts = state.fortresses.filter((f) => f.team === AI_TEAM && f.hp > 0);
+  if (!ownForts.length) return;
+  const front = aiUnits(state).sort((a, b) => (b.y - a.y) || (a.id - b.id)).slice(0, diff.aiRetreatVanguard);
+  if (front.length < 3) return;
+  const hurt = front.filter((u) => u.hp < u.maxHp * diff.aiRetreatHpRatio);
+  if (hurt.length <= front.length / 2) return;
+  const avgY = front.reduce((sum, u) => sum + u.y, 0) / front.length;
+  ownForts.sort((a, b) => (Math.abs(a.y - avgY) - Math.abs(b.y - avgY)) || (a.id - b.id));
+  const shelter = ownForts[0];
+  let issued = 0;
+  for (const u of hurt) {
+    if (u.order || u.orderCooldown > 0) continue;
+    if (issueOrder(state, u.id, shelter.x, shelter.y, AI_TEAM, 'retreat')) issued++;
+  }
+  if (issued > 0) {
+    state.aiRetreatCooldown = diff.aiRetreatCooldown;
+    pushReport(state, `困难 AI 前排受损，${issued} 个单位撤回堡垒休整！`, 'flank');
+  }
+}
+
+function aiFlank(state, diff) {
   if (state.time < diff.aiFlankStart) return;
   const units = aiUnits(state);
   if (units.length < Math.max(5, diff.aiFlankUnits + 3)) return;
@@ -126,15 +163,16 @@ export function runAI(state, dt) {
   state.aiTimer -= dt;
   state.aiFlankTimer -= dt;
 
+  aiTactics(state, diff, dt);
+
   if (state.aiTimer <= 0) {
     state.aiTimer += CONFIG.ai.decisionInterval;
     if (state.aiTimer <= 0) state.aiTimer = CONFIG.ai.decisionInterval;
-    aiSpend(state);
+    aiSpend(state, diff);
   }
   if (state.aiFlankTimer <= 0) {
-    // 只有在达到难度的开局缓冲后才启动侧翼波次。
     if (state.time >= diff.aiFlankStart) {
-      aiFlank(state);
+      aiFlank(state, diff);
       state.aiFlankTimer += diff.aiFlankInterval;
       if (state.aiFlankTimer <= 0) state.aiFlankTimer = diff.aiFlankInterval;
     } else {

@@ -5,6 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#e5d3b4">
   <title>纸上前线 · 涂鸦对战</title>
+  <meta name="description" content="纸上前线：在纸面上画出自己的坦克、城墙与堡垒，指挥它们压过这张纸。竖屏上下对攻，三档 AI 难度，纯浏览器免费开玩。">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="纸上前线 · 涂鸦对战">
+  <meta property="og:title" content="纸上前线 · 涂鸦对战">
+  <meta property="og:description" content="画自己的兵，压过这张纸。竖屏纸面涂鸦对战，免费开玩。">
+  <meta property="og:url" content="https://lihaha2660.github.io/paper-frontline/">
+  <meta property="og:image" content="https://lihaha2660.github.io/paper-frontline/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="纸上前线 · 涂鸦对战：纸面上的红蓝手绘坦克与标题">
+  <meta property="og:locale" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="纸上前线 · 涂鸦对战">
+  <meta name="twitter:description" content="画自己的兵，压过这张纸。竖屏纸面涂鸦对战，免费开玩。">
+  <meta name="twitter:image" content="https://lihaha2660.github.io/paper-frontline/og-card.png">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -26,7 +41,7 @@
         <h3>纸面手绘</h3>
         <p>纸纹、土路、小河与树丛都是程序绘制的底纹。你的涂鸦只影响外观，不影响数值。</p>
       </div>
-      <div class="side-foot">竖屏优化版 v1.1</div>
+      <div class="side-foot">平衡与手感优化版 v1.2</div>
     </aside>
 
     <div id="shell">
@@ -83,7 +98,7 @@
         </div>
         <div class="control-row">
           <div class="bottom-stats">
-            <div id="resource-chip" class="stat-chip resource-chip"><span>资源</span><b id="red-res">12</b></div>
+            <div id="resource-chip" class="stat-chip resource-chip"><span>资源</span><b id="red-res">14</b></div>
           </div>
           <div class="selected-panel">
             <div class="selected-label">选中单位</div>
@@ -96,7 +111,8 @@
         <div class="action-group">
           <button id="btn-buy" class="btn action-btn" type="button"><span class="action-title">买坦克</span><span class="cost">3</span></button>
           <button id="btn-fortress" class="btn action-btn" type="button"><span class="action-title">建堡垒</span><span class="cost">20</span></button>
-          <button id="btn-wall" class="btn action-btn" type="button"><span id="wall-label" class="action-title">修墙 +10</span><span class="cost" id="wall-cost">10</span></button>
+          <button id="btn-repair" class="btn action-btn" type="button" title="修墙：回复 10 点当前血量（不超过上限），消耗 8 资源"><span id="repair-label" class="action-title">修墙+10</span><span class="cost" id="repair-cost">8</span></button>
+          <button id="btn-fortify" class="btn action-btn" type="button" title="加固：提高 10 点血量上限并立即增加 10 点当前血量，消耗 20 资源"><span id="fortify-label" class="action-title">加固+10</span><span class="cost" id="fortify-cost">20</span></button>
         </div>
       </footer>
     </div>
@@ -105,7 +121,7 @@
       <div class="side-card highlighted">
         <h3>这一局</h3>
         <p>难度：<b id="side-difficulty">简单</b></p>
-        <p id="side-difficulty-desc">首局推荐 · AI 出兵更慢，90 秒后才建堡垒。</p>
+        <p id="side-difficulty-desc">首局推荐 · AI 3.6 秒出兵，90 秒后才在后方建堡垒。</p>
       </div>
       <div class="side-card">
         <h3>小提示</h3>
@@ -113,7 +129,7 @@
       </div>
       <div class="side-card">
         <h3>操作</h3>
-        <p>按住己方单位拖出箭头改道；滚轮或双指缩放；放大后右上会出现“复位视图”。</p>
+        <p>按住己方单位拖出箭头改道；冷却时箭头会变灰并显示剩余秒数。滚轮或双指缩放；放大后右上会出现“复位视图”。</p>
       </div>
       <div class="side-foot">纸绘战场 · 自己画兵</div>
     </aside>
@@ -152,11 +168,11 @@
         <button id="btn-start-draw" class="btn big" type="button">先画一个</button>
       </div>
       <div class="quick-rules">
-        <div><b>怎么打</b>：蓝方在上、我方在下。每 3 秒自动出兵，击杀得资源，先拆掉对方城墙获胜；3 分钟到按城墙剩余比例判定。</div>
+        <div><b>怎么打</b>：蓝方在上、我方在下。每 3 秒自动出兵，开局 14 资源，普通击杀 +1、已进阶坦克 +3。先拆掉对方城墙获胜；3 分钟到按剩余城墙比例判定，比例相同比击杀，再比造成的城墙伤害。</div>
         <div><b>怎么画</b>：单兵、城墙、堡垒都能画。一键优化会先展示前后对比再确认；贴图自动裁剪、加粗、加纸色描边。画只影响外观，不影响数值。</div>
-        <div><b>怎么操作</b>：点选己方单位可升级；按住己方单位拖箭头改道；资源可买坦克、修墙、建堡垒。</div>
+        <div><b>怎么操作</b>：点选己方单位可升级；按住己方单位拖箭头改道。买坦克 3、修墙 8（回 10 当前血）、加固 20（血量上限与当前血量各 +10）、建堡垒 20。困难 AI 会集火堡垒，试试用改道绕开正面夹击。</div>
       </div>
-      <div class="start-foot">v1.1 竖屏优化版 · 红方玩家 vs 蓝方 AI</div>
+      <div class="start-foot">v1.2 平衡与手感版 · 红方玩家 vs 蓝方 AI</div>
     </div>
   </div>
 
@@ -182,23 +198,23 @@
       <div class="help-grid">
         <section>
           <h3>目标与难度</h3>
-          <p>红方是你，在下方；蓝方 AI 在上方。推掉对方城墙即获胜；3 分钟到按剩余城墙比例判定，相同则平局。首局固定简单，之后可选普通或困难。</p>
+          <p>红方是你，在下方；蓝方 AI 在上方。推掉对方城墙即获胜；3 分钟到先比剩余城墙比例，比例相同比击杀数，再相同比造成的城墙伤害，仍相同才平局。首局固定简单，之后可选普通或困难。</p>
         </section>
         <section>
           <h3>产兵与资源</h3>
-          <p>你每 3 秒自动生成一个单位，每方最多 50 个；开局 12 资源，可花 3 资源买坦克。击杀未进阶单位 +2、击杀已进阶坦克 +5，收益会飘字提示。</p>
+          <p>你每 3 秒自动生成一个单位，每方最多 50 个；开局 14 资源，买一辆坦克 3 资源。击杀未进阶单位 +1、击杀已进阶（Lv.1+）坦克 +3，收益会飘字提示。普通/困难难度“只升不买”或“只买不改道”都很难赢，简单模式适合先熟悉操作。</p>
         </section>
         <section>
           <h3>操作</h3>
-          <p>点击己方红色单位选中；按住它拖出箭头即可改道，松开生效。空白处拖动平移，滚轮或双指缩放，画布右上“复位视图”可回到全图。</p>
+          <p>点击己方红色单位选中；按住它拖出箭头即可改道，松开生效。拖动超过 12 个世界单位才算改道，放大后不会因手抖误触；冷却中箭头变灰并显示剩余秒数。空白处按住约 0.1 秒再拖动平移，滚轮或双指缩放。</p>
         </section>
         <section>
           <h3>升级与建造</h3>
-          <p>选中单位后点“升级”，费用 3 / 6 / 12 / 24，每级 +1 攻击并增加 3 / 6 / 12 / 24 血。修墙 10 资源最多加 10 血，上限 1000。堡垒 20 资源、100 血，每方最多 2 座，只能放己方半场。</p>
+          <p>选中单位后点“升级”，费用 3 / 6 / 12 / 24，对应生命 +3 / 6 / 12 / 24、攻击 +1 / +1 / +2 / +2（最高 Lv.4，攻击 1→2→3→5→7）。“修墙”花 8 资源回复 10 点当前血量，满血不可用；“加固”花 20 资源把血量上限和当前血量同时 +10（上限 1000），无需先回满。堡垒 20 资源、100 血，玩家最多 2 座、只能放己方半场。</p>
         </section>
         <section>
           <h3>难度差异</h3>
-          <p>简单：AI 开局 0 资源、4.5 秒出兵、90 秒后才在后方建 1 座堡垒。普通：6 资源、3.5 秒出兵、45 秒后可建 2 座。困难：12 资源、3 秒出兵、20 秒后可建 3 座，并会优先集火你的堡垒。</p>
+          <p>简单：AI 开局 3 资源、3.6 秒出兵，90 秒后才在后方建 1 座堡垒。普通：开局 12 资源、3.1 秒出兵，26 秒后可建 2 座堡垒；纯买兵会被拖入时间判定。困难：开局 15 资源、2.8 秒出兵，20 秒后可建 3 座；会优先集火你的堡垒，并把受损前排撤回堡垒休整。普通和困难都试试用侧翼改道绕开正面。</p>
         </section>
         <section>
           <h3>涂鸦工坊</h3>
@@ -280,6 +296,22 @@
             </div>
           </div>
           <button id="optimize-draw" class="btn optimize-btn" type="button">一键优化</button>
+          <div id="ink-quota" class="quota-row" data-level="ok" title="一笔最多 4000 点，每幅最多 220 笔、共 30000 点；接近上限时建议先优化或清空">
+            <span>笔画点数 <b id="ink-quota-text">0 / 30,000</b></span>
+            <span class="quota-bar" aria-hidden="true"><i id="ink-quota-fill"></i></span>
+          </div>
+          <div class="share-row">
+            <button id="share-copy" class="btn small" type="button" title="把当前三件涂鸦（含未保存修改）编码为分享码，可发到群聊或换设备粘贴导入">复制分享码</button>
+            <button id="share-import" class="btn small" type="button" title="读取剪贴板里的分享码并导入到工坊；需要时也可手动粘贴">粘贴导入</button>
+          </div>
+          <div id="share-panel" class="share-panel hidden">
+            <label for="share-code">分享码（长按或 Ctrl+V 粘贴到这里，再点“导入到工坊”）</label>
+            <textarea id="share-code" rows="2" spellcheck="false" autocomplete="off" placeholder="PF1...."></textarea>
+            <div class="share-panel-actions">
+              <button id="share-import-apply" class="btn small primary" type="button">导入到工坊</button>
+              <button id="share-panel-close" class="btn small ghost" type="button">收起</button>
+            </div>
+          </div>
           <p class="tool-hint">单指画、单指擦。优化会先展示前后对比，确认后才改变原画：平滑抖动、清理杂点、加粗线条、自动描边。也可以调整朝向。</p>
           <div class="workshop-preview">
             <div class="preview-head"><span>战场上长这样</span><small id="preview-size-label"></small></div>

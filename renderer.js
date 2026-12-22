@@ -39,6 +39,11 @@ export class Renderer {
     this.maxZoom = 1.6;
     this.vignette = null;
     this.worldBase = this.buildWorldBase();
+    // 按模拟版本缓存：暂停或未推进时不重复排序单位、不重复计算战线。
+    this._orderKey = '';
+    this._orderedUnits = [];
+    this._frontlineVersion = -1;
+    this._frontlinePoints = [];
   }
 
   setCustomSkins(docs) {
@@ -324,7 +329,11 @@ export class Renderer {
   }
 
   drawFrontline(ctx, state) {
-    const pts = computeFrontline(state, 18);
+    if (this._frontlineVersion !== state.version) {
+      this._frontlinePoints = computeFrontline(state, 18);
+      this._frontlineVersion = state.version;
+    }
+    const pts = this._frontlinePoints;
     if (pts.length < 2) return;
     ctx.save();
     ctx.strokeStyle = 'rgba(82,56,30,0.30)';
@@ -472,16 +481,22 @@ export class Renderer {
   drawUnits(ctx, state, ui) {
     const size = CONFIG.unit.displaySize;
     const selectedId = ui.selectedUnitId;
-    const units = state.units.slice().sort((a, b) => a.y - b.y);
-    if (selectedId !== null) {
-      const idx = units.findIndex((u) => u.id === selectedId);
-      if (idx >= 0) {
-        const [sel] = units.splice(idx, 1);
-        units.push(sel);
-      }
+    const orderKey = `${state.version}:${state.units.length}`;
+    if (this._orderKey !== orderKey) {
+      this._orderedUnits = state.units.slice().sort((a, b) => (a.y - b.y) || (a.id - b.id));
+      this._orderKey = orderKey;
     }
-    for (const u of units) {
-      const selected = u.id === selectedId;
+    // 先画其余单位，选中的单位留到最后（置顶），不再每帧复制并重排整个数组。
+    for (const u of this._orderedUnits) {
+      if (u.id !== selectedId) this.drawOneUnit(ctx, u, false, size);
+    }
+    if (selectedId !== null) {
+      const selectedUnit = this._orderedUnits.find((u) => u.id === selectedId);
+      if (selectedUnit) this.drawOneUnit(ctx, selectedUnit, true, size);
+    }
+  }
+
+  drawOneUnit(ctx, u, selected, size) {
       const sprite = this.spriteForUnit(u);
       const ringR = size * 0.435;
       ctx.save();
@@ -559,7 +574,6 @@ export class Renderer {
         ctx.fillText(String(u.level), bx, by + 1);
       }
       ctx.restore();
-    }
   }
 
   drawBar(ctx, cx, top, w, h, ratio, color) {
@@ -684,7 +698,10 @@ export class Renderer {
     if (!ui.drag) return;
     const u = state.units.find((unit) => unit.id === ui.drag.unitId);
     if (!u) return;
-    const color = TEAM_COLORS[u.team];
+    const cooldown = Math.max(0, ui.drag.cooldown || 0);
+    const cooling = cooldown > 0.01;
+    // 冷却中：灰色虚线箭头 + 剩余秒数；就绪：队色实线箭头，明确区分“松手会不会生效”。
+    const color = cooling ? '#766c60' : TEAM_COLORS[u.team];
     const x1 = u.x;
     const y1 = u.y;
     const x2 = ui.drag.x;
@@ -715,6 +732,26 @@ export class Renderer {
     ctx.arc(x2, y2, 13 / this.camera.zoom, 0, Math.PI * 2);
     ctx.globalAlpha = 0.58;
     ctx.fill();
+    if (cooling) {
+      const label = `冷却 ${cooldown.toFixed(1)}s`;
+      const fs = 21 / this.camera.zoom;
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.font = `700 ${fs}px "Microsoft YaHei", "PingFang SC", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const tw = ctx.measureText ? ctx.measureText(label).width : fs * label.length * 0.6;
+      const lx = x2;
+      const ly = y2 - 34 / this.camera.zoom;
+      roundedRect(ctx, lx - tw / 2 - 12 / this.camera.zoom, ly - fs * 0.75, tw + 24 / this.camera.zoom, fs * 1.5, 12 / this.camera.zoom);
+      ctx.fillStyle = 'rgba(248,238,219,0.94)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(118,108,96,0.7)';
+      ctx.lineWidth = 2 / this.camera.zoom;
+      ctx.stroke();
+      ctx.fillStyle = '#5f584f';
+      ctx.fillText(label, lx, ly + 1 / this.camera.zoom);
+    }
     ctx.restore();
   }
 }

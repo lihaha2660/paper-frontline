@@ -1,8 +1,8 @@
 import { CONFIG } from './config.js';
-import { SKIN_DEFS, ORIENTATIONS, cloneDoc, hasInk, optimizeDoc, assessInk } from './drawing-core.js';
+import { SKIN_DEFS, ORIENTATIONS, INK_LIMITS, cloneDoc, hasInk, optimizeDoc, assessInk, inkQuota, countPoints } from './drawing-core.js';
 import { bakeDoc, paintGuideCanvas, paintInkCanvas, TEAM_COLORS, TEAM_COLORS_SOFT, PAPER, PAPER_LIGHT } from './drawing-render.js';
 import { getDefaultSprites, getPaperTexture } from './assets.js';
-import { loadSkinDocs, saveSkinDocs } from './skin-store.js';
+import { loadSkinDocs, saveSkinDocs, encodeSkinShare, decodeSkinShare } from './skin-store.js';
 
 export class DrawingWorkshop {
   constructor({ onSave, onClose, onNotify, getBattleZoom } = {}) {
@@ -44,6 +44,15 @@ export class DrawingWorkshop {
     this.confirmSaveBtn = document.getElementById('workshop-confirm-save');
     this.confirmDiscardBtn = document.getElementById('workshop-confirm-discard');
     this.confirmCancelBtn = document.getElementById('workshop-confirm-cancel');
+    this.quotaRow = document.getElementById('ink-quota');
+    this.quotaText = document.getElementById('ink-quota-text');
+    this.quotaFill = document.getElementById('ink-quota-fill');
+    this.copyShareBtn = document.getElementById('share-copy');
+    this.importShareBtn = document.getElementById('share-import');
+    this.sharePanel = document.getElementById('share-panel');
+    this.shareCode = document.getElementById('share-code');
+    this.importApplyBtn = document.getElementById('share-import-apply');
+    this.shareCloseBtn = document.getElementById('share-panel-close');
 
     this.isOpen = false;
     this.activeKind = 'unit';
@@ -61,6 +70,7 @@ export class DrawingWorkshop {
     this.guideDirty = true;
     this.pendingOptimization = null;
     this.toastTimer = null;
+    this._quotaWarned = false;
 
     this.bind();
   }
@@ -91,6 +101,10 @@ export class DrawingWorkshop {
     this.confirmSaveBtn.addEventListener('click', () => this.save());
     this.confirmDiscardBtn.addEventListener('click', () => this.close(true));
     this.confirmCancelBtn.addEventListener('click', () => this.hideConfirm());
+    this.copyShareBtn.addEventListener('click', () => this.copyShareCode());
+    this.importShareBtn.addEventListener('click', () => this.pasteShareCode());
+    this.importApplyBtn.addEventListener('click', () => this.importShareText(this.shareCode.value));
+    this.shareCloseBtn.addEventListener('click', () => this.hideSharePanel());
 
     this.inkCanvas.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
     this.inkCanvas.addEventListener('pointermove', (e) => this.handlePointerMove(e));
@@ -118,6 +132,8 @@ export class DrawingWorkshop {
     this.activeStroke = null;
     this.activePointerId = null;
     this.pendingOptimization = null;
+    this._quotaWarned = false;
+    this.hideSharePanel();
     this.showGuide = true;
     this.guideToggle.checked = true;
     this.hideConfirm();
@@ -144,6 +160,91 @@ export class DrawingWorkshop {
 
   hideCompare() {
     this.optimizeCompare.classList.add('hidden');
+  }
+
+  hideSharePanel() {
+    if (this.sharePanel) this.sharePanel.classList.add('hidden');
+  }
+
+  // 剪贴板不可用时退回到可见的文本框，供手机长按粘贴 / 手动复制。
+  revealSharePanel(text = '', focus = true) {
+    if (!this.sharePanel || !this.shareCode) return;
+    this.shareCode.value = text;
+    this.sharePanel.classList.remove('hidden');
+    if (focus && typeof this.shareCode.focus === 'function') {
+      try { this.shareCode.focus(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  async copyShareCode() {
+    if (!this.isOpen) return;
+    const result = encodeSkinShare(this.docs);
+    if (!result.ok) {
+      this.showToast(result.error);
+      return;
+    }
+    const code = result.code;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
+    } catch (_) { copied = false; }
+    if (copied) {
+      this.showToast(`分享码已复制（约 ${Math.max(1, Math.round(code.length / 1024))} KB），可发给朋友或换设备粘贴导入`);
+      return;
+    }
+    // 回退方案：展示完整分享码并尝试选中，便于系统复制菜单或 Ctrl+C。
+    this.revealSharePanel(code, true);
+    let fallback = false;
+    try {
+      if (typeof document.execCommand === 'function' && typeof this.shareCode.select === 'function') {
+        this.shareCode.focus();
+        this.shareCode.select();
+        fallback = document.execCommand('copy');
+      }
+    } catch (_) { fallback = false; }
+    this.showToast(fallback ? '分享码已复制到剪贴板' : '无法直接访问剪贴板：已生成分享码，请在下方文本框全选复制');
+  }
+
+  async pasteShareCode() {
+    if (!this.isOpen) return;
+    let text = '';
+    let readOk = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        text = await navigator.clipboard.readText();
+        readOk = true;
+      }
+    } catch (_) { readOk = false; }
+    if (readOk && typeof text === 'string' && text.trim()) {
+      if (!this.importShareText(text)) this.revealSharePanel(text, false);
+      return;
+    }
+    this.revealSharePanel('', true);
+    this.showToast(readOk ? '剪贴板是空的：请把分享码粘贴到下方文本框，再点“导入到工坊”' : '请把分享码粘贴到下方文本框，再点“导入到工坊”');
+  }
+
+  importShareText(text) {
+    const result = decodeSkinShare(text);
+    if (!result.ok) {
+      this.showToast(result.error);
+      return false;
+    }
+    for (const kind of result.kinds) this.docs[kind] = result.docs[kind];
+    if (!result.kinds.includes(this.activeKind)) this.activeKind = result.kinds[0];
+    this.undoStack = [];
+    this.redoStack = [];
+    this.pendingOptimization = null;
+    this._quotaWarned = false;
+    this.dirty = true;
+    this.hideCompare();
+    this.hideSharePanel();
+    this.setKind(this.activeKind, true);
+    const labels = result.kinds.map((kind) => SKIN_DEFS[kind].label).join('、');
+    this.showToast(`已导入：${labels}。确认后点“保存并应用”，取消则不会改动存档`);
+    return true;
   }
 
   close(force = false) {
@@ -369,10 +470,24 @@ export class DrawingWorkshop {
 
   updateInkHint() {
     if (!this.inkHint) return;
-    const assessment = assessInk(this.currentDoc());
+    const doc = this.currentDoc();
+    const assessment = assessInk(doc);
     this.inkHint.textContent = assessment.message;
     this.inkHint.dataset.level = assessment.level;
     this.saveBtn.classList.toggle('ink-low', assessment.level === 'low');
+    // 笔画/点数配额：实时进度，80% 变黄并提醒一次，满额变红。
+    const quota = inkQuota(doc);
+    if (this.quotaRow) this.quotaRow.dataset.level = quota.level;
+    if (this.quotaText) this.quotaText.textContent = `${quota.points.toLocaleString('en-US')} / ${quota.maxPoints.toLocaleString('en-US')}`;
+    if (this.quotaFill) this.quotaFill.style.width = `${Math.min(100, Math.max(0, quota.ratio * 100))}%`;
+    if (quota.level === 'ok') {
+      this._quotaWarned = false;
+    } else if (!this._quotaWarned) {
+      this._quotaWarned = true;
+      this.showToast(quota.level === 'full'
+        ? '点数或笔数已达上限：可先点“一键优化”清理杂点，或清空部分笔画'
+        : '点数已用到约 80%，可先点“一键优化”清理杂点再保存', 3000);
+    }
   }
 
   // “战场上长这样”：直接使用与游戏相同的烘焙贴图，按当前战场缩放绘制 3 个一排。
@@ -511,6 +626,15 @@ export class DrawingWorkshop {
     if (!this.isOpen || this.pendingOptimization) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (this.activeStroke) return;
+    const doc = this.currentDoc();
+    if (doc.strokes.length >= INK_LIMITS.maxStrokes) {
+      this.showToast(`笔画数量已达上限（${INK_LIMITS.maxStrokes} 笔）：请清空或删减后再画`, 2600);
+      return;
+    }
+    if (countPoints(doc) >= INK_LIMITS.maxTotalPoints) {
+      this.showToast(`点数已达上限（${INK_LIMITS.maxTotalPoints} 点）：请先点“一键优化”清理杂点或清空`, 2800);
+      return;
+    }
     if (e.cancelable) e.preventDefault();
     const p = this.eventToDoc(e);
     this.pushHistory();
@@ -533,11 +657,29 @@ export class DrawingWorkshop {
     if (e.cancelable) e.preventDefault();
     const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
     const points = this.activeStroke.points;
+    let totalPoints = countPoints(this.currentDoc());
     const list = events.length ? events : [e];
     for (const ev of list) {
+      if (points.length >= INK_LIMITS.maxPointsPerStroke) {
+        if (!this._strokeLimitNoticed) {
+          this._strokeLimitNoticed = true;
+          this.showToast(`单笔最多 ${INK_LIMITS.maxPointsPerStroke} 点：松手后可另起一笔继续画`, 2600);
+        }
+        break;
+      }
+      if (totalPoints >= INK_LIMITS.maxTotalPoints) {
+        if (!this._quotaWarned) {
+          this._quotaWarned = true;
+          this.showToast(`点数已达上限（${INK_LIMITS.maxTotalPoints} 点）：请先点“一键优化”清理杂点或清空`, 2800);
+        }
+        break;
+      }
       const p = this.eventToDoc(ev);
       const last = points[points.length - 1];
-      if (!last || Math.hypot(p.x - last.x, p.y - last.y) >= 1.3) points.push(p);
+      if (!last || Math.hypot(p.x - last.x, p.y - last.y) >= 1.3) {
+        points.push(p);
+        totalPoints++;
+      }
     }
     this.dirty = true;
     this.queuePaint();
@@ -551,6 +693,7 @@ export class DrawingWorkshop {
     }
     this.activeStroke = null;
     this.activePointerId = null;
+    this._strokeLimitNoticed = false;
     try { this.inkCanvas.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
     this.queuePaint();
     this.updateHistoryButtons();
