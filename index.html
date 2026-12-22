@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>纸上前线 · 涂鸦对战</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app">
+    <header id="hud-top">
+      <section class="team-card team-red">
+        <div class="team-title"><span class="team-seal">红</span><span>红方</span><span class="team-tag">你</span></div>
+        <div class="bar-row">
+          <div class="bar"><i id="red-hp-fill"></i></div>
+          <span id="red-hp-text" class="hp-text">500 / 500</span>
+        </div>
+      </section>
+
+      <section class="center-card">
+        <div id="timer" class="timer">00:00</div>
+        <div id="phase-label" class="phase-label">时限 05:00</div>
+      </section>
+
+      <section class="team-card team-blue">
+        <div class="team-title"><span class="team-seal">蓝</span><span>蓝方</span><span class="team-tag">AI</span></div>
+        <div class="bar-row">
+          <div class="bar"><i id="blue-hp-fill"></i></div>
+          <span id="blue-hp-text" class="hp-text">500 / 500</span>
+        </div>
+        <div class="team-meta">兵 <b id="blue-count">1/50</b> · 资 <b id="blue-res">3</b></div>
+      </section>
+
+      <div class="top-actions">
+        <button id="btn-workshop" class="btn tiny" type="button">涂鸦</button>
+        <button id="btn-fit" class="btn tiny" type="button">全图</button>
+        <button id="btn-help" class="btn tiny" type="button">帮助</button>
+        <button id="btn-pause" class="btn tiny" type="button">暂停</button>
+      </div>
+    </header>
+
+    <main id="game-area">
+      <canvas id="game-canvas" aria-label="纸上前线战场"></canvas>
+      <div id="build-banner" class="build-banner hidden">建堡垒：点击己方半场放置；再点“建堡垒”或按 Esc 取消</div>
+      <div id="toast" class="toast"></div>
+    </main>
+
+    <footer id="hud-bottom">
+      <div class="bottom-stats">
+        <div class="stat-chip"><span>资源</span><b id="red-res">3</b></div>
+        <div class="stat-chip"><span>兵力</span><b id="red-count">1/50</b></div>
+      </div>
+      <div class="selected-panel">
+        <div class="selected-label">选中单位</div>
+        <div class="selected-row">
+          <span id="unit-info-text" class="unit-info-text">点选己方单位；按住拖动改道</span>
+          <button id="btn-upgrade" class="btn small" type="button" disabled>升级 <span id="upgrade-cost">3</span></button>
+        </div>
+      </div>
+      <div class="action-group">
+        <button id="btn-buy" class="btn action-btn" type="button">购买坦克 <span class="cost">3</span></button>
+        <button id="btn-wall" class="btn action-btn" type="button"><span id="wall-label">城墙 +10</span> <span class="cost" id="wall-cost">10</span></button>
+        <button id="btn-fortress" class="btn action-btn" type="button">建堡垒 <span class="cost">20</span></button>
+      </div>
+    </footer>
+  </div>
+
+  <div id="start-overlay" class="overlay">
+    <div class="paper-card start-card">
+      <div class="brand-kicker">纸 上 战 场 · 涂 鸦 对 战</div>
+      <h1 class="brand-title">纸上前线</h1>
+      <p class="brand-sub">画自己的兵，压过这张纸。</p>
+      <div class="feature-row">
+        <span>自由 2D 战场</span><span>每方 50 单位</span><span>拖拽改道</span><span>纸面涂鸦</span>
+      </div>
+      <div class="start-actions">
+        <button id="btn-start" class="btn primary big" type="button">开始对战</button>
+        <button id="btn-start-draw" class="btn big" type="button">先画一个</button>
+      </div>
+      <div class="quick-rules">
+        <div><b>怎么打</b>：每 3 秒自动生成一个坦克，击杀返还对方最大血量一半的资源。先推掉对方城堡获胜；5 分钟到按城墙剩余比例判定。</div>
+        <div><b>怎么画</b>：单兵、城墙、堡垒都能画；画完点“一键优化”，会自动去杂点、平滑、居中并适配游戏比例。画只影响外观，不影响数值。</div>
+        <div><b>怎么操作</b>：按住己方单位拖箭头改道；点击选中后升级；空白拖动/双指平移，滚轮/双指缩放。建议横屏游玩。</div>
+      </div>
+      <div class="start-foot">第一版原型 · 红方玩家 vs 蓝方 AI</div>
+    </div>
+  </div>
+
+  <div id="pause-overlay" class="overlay hidden">
+    <div class="paper-card small-card">
+      <div class="card-kicker">暂停</div>
+      <h2 class="card-title">战事暂歇</h2>
+      <p class="card-note">兵还在原地等你。</p>
+      <div class="card-actions vertical">
+        <button id="btn-resume" class="btn primary" type="button">继续游戏</button>
+        <button id="btn-pause-workshop" class="btn" type="button">去涂鸦工坊</button>
+        <button id="btn-pause-help" class="btn" type="button">玩法说明</button>
+        <button id="btn-restart" class="btn ghost" type="button">重新开始</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="help-overlay" class="overlay hidden">
+    <div class="paper-card help-card">
+      <div class="card-kicker">玩法说明</div>
+      <h2 class="card-title">纸上前线</h2>
+      <div class="help-grid">
+        <section>
+          <h3>目标</h3>
+          <p>红方是你，蓝方是 AI。推掉对方城堡即获胜；5 分钟到按剩余城墙比例判定，相同则平局。</p>
+        </section>
+        <section>
+          <h3>产兵与资源</h3>
+          <p>每 3 秒自动生成一个当前等级坦克，每方最多 50 个。击杀敌方单位获得其最大血量一半的资源，向下取整。</p>
+        </section>
+        <section>
+          <h3>操作</h3>
+          <p>按住己方单位拖箭头改道，点击单位选中；空白处拖动平移，滚轮或双指缩放；滚轮缩放以鼠标位置为中心。</p>
+        </section>
+        <section>
+          <h3>升级与建造</h3>
+          <p>选中一个己方单位后点“升级”，费用 3 / 6 / 12 / 24，血量和攻击永久提升。城墙 10 资源最多加 10 血，上限 1000。堡垒 20 资源、100 血，每方最多 2 座，只能放己方半场。</p>
+        </section>
+        <section>
+          <h3>涂鸦工坊</h3>
+          <p>可以画单兵、城墙和堡垒。单指画，橡皮可以擦除；模板只是描红参考，不会保存进画作。空画布会使用默认美术。</p>
+        </section>
+        <section>
+          <h3>小提示</h3>
+          <p>兵多不如位置好：拖一支小队绕到侧面或后方，可能比在正面堆兵更快结束战斗。</p>
+        </section>
+      </div>
+      <div class="card-actions">
+        <button id="btn-help-close" class="btn primary" type="button">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="end-overlay" class="overlay hidden">
+    <div class="paper-card small-card">
+      <div id="end-kicker" class="card-kicker">战斗结束</div>
+      <h2 id="end-title" class="card-title">胜利</h2>
+      <p id="end-sub" class="card-note"></p>
+      <div id="end-stats" class="end-stats"></div>
+      <div class="card-actions vertical">
+        <button id="btn-again" class="btn primary" type="button">再来一局</button>
+        <button id="btn-end-menu" class="btn" type="button">返回首页</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="workshop-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="涂鸦工坊">
+    <div class="workshop-card">
+      <header class="workshop-head">
+        <div>
+          <div class="card-kicker">涂鸦工坊</div>
+          <h2 class="workshop-title">画你自己的兵和墙</h2>
+        </div>
+        <button id="workshop-close" class="btn tiny" type="button" aria-label="关闭">关闭</button>
+      </header>
+      <div class="workshop-tabs">
+        <button class="workshop-tab active" data-kind="unit" type="button">单兵</button>
+        <button class="workshop-tab" data-kind="wall" type="button">城墙</button>
+        <button class="workshop-tab" data-kind="fortress" type="button">堡垒</button>
+        <label class="guide-toggle"><input id="show-guide" type="checkbox" checked> 描红模板</label>
+      </div>
+      <div class="workshop-main">
+        <div id="drawing-stage" class="drawing-stage">
+          <div id="canvas-stack" class="canvas-stack">
+            <canvas id="draw-guide"></canvas>
+            <canvas id="draw-ink"></canvas>
+          </div>
+        </div>
+        <aside class="draw-tools">
+          <div class="tool-group">
+            <button class="tool-btn active" data-tool="pen" type="button">画笔</button>
+            <button class="tool-btn" data-tool="eraser" type="button">橡皮</button>
+          </div>
+          <label class="slider-label">笔刷粗细 <span id="brush-size-label">6</span>
+            <input id="brush-size" type="range" min="2" max="24" value="6">
+          </label>
+          <div class="swatches" aria-label="画笔颜色">
+            <button class="swatch active" data-color="#2b2118" style="--sw:#2b2118" type="button" aria-label="墨色"></button>
+            <button class="swatch" data-color="#a33028" style="--sw:#a33028" type="button" aria-label="朱红"></button>
+            <button class="swatch" data-color="#2f5f8c" style="--sw:#2f5f8c" type="button" aria-label="靛蓝"></button>
+            <button class="swatch" data-color="#8b6a2f" style="--sw:#8b6a2f" type="button" aria-label="赭石"></button>
+          </div>
+          <div class="tool-row">
+            <button id="undo-draw" class="btn small" type="button">撤销</button>
+            <button id="redo-draw" class="btn small" type="button">重做</button>
+            <button id="clear-draw" class="btn small" type="button">清空</button>
+          </div>
+          <button id="optimize-draw" class="btn primary optimize-btn" type="button">一键优化</button>
+          <p class="tool-hint">单指画，画笔和橡皮都直接留在画布上。画完点“一键优化”：自动去杂点、平滑、居中并适配比例；不满意可以撤销。</p>
+          <div class="workshop-foot">
+            <button id="workshop-cancel" class="btn ghost" type="button">取消</button>
+            <button id="workshop-save" class="btn primary" type="button">保存并应用</button>
+          </div>
+        </aside>
+      </div>
+      <div id="workshop-toast" class="inline-toast"></div>
+      <div id="workshop-confirm" class="workshop-confirm hidden">
+        <div class="paper-card confirm-card">
+          <div class="card-kicker">还没保存</div>
+          <h3 class="confirm-title">要关闭涂鸦工坊吗？</h3>
+          <p class="confirm-note">当前修改还没有应用到游戏里。</p>
+          <div class="confirm-actions">
+            <button id="workshop-confirm-save" class="btn primary" type="button">保存并关闭</button>
+            <button id="workshop-confirm-discard" class="btn" type="button">放弃修改并关闭</button>
+            <button id="workshop-confirm-cancel" class="btn ghost" type="button">继续编辑</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
