@@ -196,7 +196,8 @@ const workshop = new DrawingWorkshop({
     accumulator = 0;
   },
   onNotify: (message) => showToast(message),
-  getBattleZoom: () => renderer.camera.zoom,
+  // 预览始终按正常全图视野下的战场尺寸，不随玩家临时放大/缩小而漂移。
+  getBattleZoom: () => renderer.fitZoom,
 });
 
 function applySavedSkins() {
