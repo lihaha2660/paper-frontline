@@ -1,12 +1,14 @@
-import { CONFIG, TEAM, nextUpgradeInfo } from './config.js';
+import { CONFIG, TEAM, getDifficulty, nextUpgradeInfo } from './config.js';
 import {
   canPlaceFortress,
   issueOrder,
   placeFortress,
   purchaseUnit,
+  pushReport,
   unitCount,
   upgradeUnit,
   upgradeWall,
+  wallUpgradeQuote,
 } from './simulation.js';
 
 const AI_TEAM = TEAM.BLUE;
@@ -16,66 +18,62 @@ function aiUnits(state) {
 }
 
 function findFortressSpot(state) {
-  const candidates = [
-    { x: 2300, y: 700 },
-    { x: 2300, y: 1100 },
-    { x: 2040, y: 900 },
-    { x: 2500, y: 900 },
-  ];
-  for (const c of candidates) {
-    if (state.fortresses.some((f) => f.team === AI_TEAM &&
-      Math.abs(f.x - c.x) < CONFIG.fortress.width * 0.9 &&
-      Math.abs(f.y - c.y) < CONFIG.fortress.height * 0.9)) continue;
+  const diff = getDifficulty(state.difficulty);
+  const existing = state.fortresses.filter((f) => f.team === AI_TEAM).length;
+  if (existing >= diff.aiFortressMax) return null;
+  for (const c of diff.aiFortressSpots) {
+    // 优先选择还没有被占用的规划位。
+    const occupied = state.fortresses.some((f) =>
+      Math.hypot(f.x - c.x, f.y - c.y) < CONFIG.fortress.width * 0.95);
+    if (occupied) continue;
     if (canPlaceFortress(state, AI_TEAM, c.x, c.y).ok) return c;
   }
   return null;
 }
 
-function upgradeTarget(units) {
-  const upgradable = units.filter((u) => u.level < CONFIG.upgrade.maxLevel);
+function upgradeTarget(units, diff) {
+  const upgradable = units.filter((u) => u.level < diff.aiMaxUpgradeLevel);
   if (!upgradable.length) return null;
-  upgradable.sort((a, b) => (b.level - a.level) || (a.x - b.x));
+  // 先把更多单位升到 Lv.1（3 资源换 +1 攻 +3 血），比把全部资源堆在一辆上更划算。
+  upgradable.sort((a, b) => (a.level - b.level) || (b.y - a.y));
   return upgradable[0];
 }
 
 function chooseGoal(state) {
+  const diff = getDifficulty(state.difficulty);
   const units = aiUnits(state);
   const count = units.length;
-  const fortressCount = state.fortresses.filter((f) => f.team === AI_TEAM).length;
   const castle = state.castles[AI_TEAM];
 
-  if (count < 3) return { type: 'buy', cost: CONFIG.purchaseCost };
-  if (state.time >= 10 && fortressCount < CONFIG.fortress.max) {
-    const spot = findFortressSpot(state);
-    if (spot) return { type: 'fortress', cost: CONFIG.fortress.cost, spot };
+  const fortressCount = state.fortresses.filter((f) => f.team === AI_TEAM).length;
+  const fortUnlocked = state.time >= diff.aiFortressUnlock && fortressCount < diff.aiFortressMax;
+  const spot = fortUnlocked ? findFortressSpot(state) : null;
+  // 堡垒窗口一到，先攒够 20 资源再建；攒钱期间不再乱花。
+  if (spot && state.resources[AI_TEAM] >= 14) return { type: 'fortress', cost: CONFIG.fortress.cost, spot };
+
+  const wallQuote = wallUpgradeQuote(state, AI_TEAM);
+  if (wallQuote && castle.hp < castle.maxHp * 0.68 && state.resources[AI_TEAM] >= wallQuote.cost) {
+    return { type: 'wall', cost: wallQuote.cost };
   }
-  if (castle.hp < castle.maxHp * 0.68) return { type: 'wall', cost: CONFIG.castle.healCost };
-  const target = upgradeTarget(units);
+
+  // 不同难度先保证一定规模的部队，再开始把余钱用于升级。
+  const wantMoreUnits = count < diff.aiArmyTarget && unitCount(state, AI_TEAM) < CONFIG.unitCap;
+  if (wantMoreUnits) {
+    if (state.resources[AI_TEAM] >= CONFIG.purchaseCost) return { type: 'buy', cost: CONFIG.purchaseCost };
+    // 还没到部队规模目标时，不为升级攒钱；但堡垒窗口临近时保留余钱。
+    if (spot) return null;
+    return null;
+  }
+
+  const target = upgradeTarget(units, diff);
   if (target) {
     const info = nextUpgradeInfo(target.level);
     return { type: 'upgrade', unitId: target.id, cost: info.cost };
   }
   if (count < CONFIG.unitCap) return { type: 'buy', cost: CONFIG.purchaseCost };
-  if (castle.hp < castle.maxHp * 0.9) return { type: 'wall', cost: CONFIG.castle.healCost };
+  if (spot) return { type: 'fortress', cost: CONFIG.fortress.cost, spot };
+  if (wallQuote) return { type: 'wall', cost: wallQuote.cost };
   return null;
-}
-
-function goalStillValid(state, goal) {
-  if (!goal) return false;
-  if (goal.type === 'buy') return unitCount(state, AI_TEAM) < CONFIG.unitCap;
-  if (goal.type === 'fortress') {
-    const count = state.fortresses.filter((f) => f.team === AI_TEAM).length;
-    return count < CONFIG.fortress.max;
-  }
-  if (goal.type === 'upgrade') {
-    const unit = state.units.find((u) => u.id === goal.unitId);
-    return !!unit && unit.team === AI_TEAM && unit.level < CONFIG.upgrade.maxLevel;
-  }
-  if (goal.type === 'wall') {
-    const castle = state.castles[AI_TEAM];
-    return castle.hp < castle.maxHp || castle.maxHp < CONFIG.castle.maxHp;
-  }
-  return false;
 }
 
 function executeGoal(state, goal) {
@@ -91,39 +89,40 @@ function executeGoal(state, goal) {
 }
 
 function aiSpend(state) {
-  if (!state.aiGoal || !goalStillValid(state, state.aiGoal)) {
-    state.aiGoal = chooseGoal(state);
-  }
-  const goal = state.aiGoal;
+  const goal = chooseGoal(state);
+  state.aiGoal = goal;
   if (!goal) return;
   if (state.resources[AI_TEAM] < goal.cost) return;
-  const ok = executeGoal(state, goal);
-  state.aiGoal = null;
-  if (!ok) {
-    // Let the next tick choose a different goal instead of saving forever.
-    state.aiGoal = null;
-  }
+  executeGoal(state, goal);
 }
 
 function aiFlank(state) {
-  if (state.time < CONFIG.ai.flankStartTime) return;
+  const diff = getDifficulty(state.difficulty);
+  if (state.time < diff.aiFlankStart) return;
   const units = aiUnits(state);
-  if (units.length < 6) return;
+  if (units.length < Math.max(5, diff.aiFlankUnits + 3)) return;
   const free = units.filter((u) => !u.order && !u.targetKind && u.orderCooldown <= 0);
   if (!free.length) return;
-  free.sort((a, b) => b.x - a.x);
-  const pick = free.slice(0, CONFIG.ai.flankUnits);
-  const top = Math.floor(state.time / CONFIG.ai.flankInterval) % 2 === 0;
-  const targetY = top ? 190 : CONFIG.world.height - 190;
-  const targetX = CONFIG.world.width * 0.35;
+  free.sort((a, b) => b.y - a.y);
+  const pick = free.slice(0, diff.aiFlankUnits);
+  if (!pick.length) return;
+  const wave = Math.floor((state.time - diff.aiFlankStart) / diff.aiFlankInterval);
+  const goLeft = wave % 2 === 0;
+  const targetX = goLeft ? CONFIG.world.width * 0.19 : CONFIG.world.width * 0.81;
+  const targetY = CONFIG.world.height * 0.67;
+  let issued = 0;
   for (const u of pick) {
-    issueOrder(state, u.id, targetX + (u.id % 5) * 24, targetY, AI_TEAM);
+    if (issueOrder(state, u.id, targetX + (u.id % 4) * 22, targetY, AI_TEAM)) issued++;
+  }
+  if (issued > 0) {
+    pushReport(state, `蓝方 ${issued} 个单位向${goLeft ? '左翼' : '右翼'}迂回！`, 'flank');
   }
 }
 
 export function runAI(state, dt) {
   if (state.phase !== 'playing') return;
   if (dt <= 0) return;
+  const diff = getDifficulty(state.difficulty);
   state.aiTimer -= dt;
   state.aiFlankTimer -= dt;
 
@@ -133,8 +132,23 @@ export function runAI(state, dt) {
     aiSpend(state);
   }
   if (state.aiFlankTimer <= 0) {
-    state.aiFlankTimer += CONFIG.ai.flankInterval;
-    if (state.aiFlankTimer <= 0) state.aiFlankTimer = CONFIG.ai.flankInterval;
-    aiFlank(state);
+    // 只有在达到难度的开局缓冲后才启动侧翼波次。
+    if (state.time >= diff.aiFlankStart) {
+      aiFlank(state);
+      state.aiFlankTimer += diff.aiFlankInterval;
+      if (state.aiFlankTimer <= 0) state.aiFlankTimer = diff.aiFlankInterval;
+    } else {
+      state.aiFlankTimer = diff.aiFlankStart - state.time + 0.05;
+    }
+  }
+
+  if (diff.aiFocusFortress) {
+    const hasRedFort = state.fortresses.some((f) => f.team === TEAM.RED && f.hp > 0);
+    if (hasRedFort && !state.aiFocusReported) {
+      state.aiFocusReported = true;
+      pushReport(state, '困难 AI 正在集中火力拆你的堡垒！', 'focus');
+    } else if (!hasRedFort) {
+      state.aiFocusReported = false;
+    }
   }
 }

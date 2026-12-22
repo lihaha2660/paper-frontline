@@ -1,4 +1,4 @@
-import { CONFIG, TEAM, nextUpgradeInfo } from './config.js';
+import { CONFIG, TEAM, DIFFICULTIES, DIFFICULTY_ORDER, nextUpgradeInfo, getDifficulty } from './config.js';
 import {
   createGame,
   stepGame,
@@ -15,9 +15,12 @@ import { runAI } from './ai.js';
 import { Renderer } from './renderer.js';
 import { DrawingWorkshop } from './workshop.js';
 import { loadSkinDocs } from './skin-store.js';
+import { loadSettings, saveSettings } from './settings.js';
+import { SoundEngine } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const RED = TEAM.RED;
+const BLUE = TEAM.BLUE;
 const FIXED_DT = 1 / 30;
 
 function clamp(v, lo, hi) {
@@ -31,18 +34,33 @@ function formatTime(seconds, roundUp = false) {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
+const DIFFICULTY_DESCRIPTIONS = {
+  easy: '首局推荐 · AI 出兵更慢，90 秒后才在后方建堡垒。',
+  normal: 'AI 3.5 秒出兵，45 秒后可建 2 座堡垒。',
+  hard: 'AI 3 秒出兵并优先集火你的堡垒，最多 3 座。',
+};
+
 const canvas = $('game-canvas');
 const gameArea = $('game-area');
 const toastEl = $('toast');
+const reportEl = $('battle-report');
 const buildBanner = $('build-banner');
 const pauseOverlay = $('pause-overlay');
 const helpOverlay = $('help-overlay');
 const endOverlay = $('end-overlay');
 const startOverlay = $('start-overlay');
+const vignetteEl = $('damage-vignette');
+const redBar = $('red-hp-bar');
+const blueBar = $('blue-hp-bar');
+const resourceChip = $('resource-chip');
+const redResEl = $('red-res');
+const diffButtons = DIFFICULTY_ORDER.map((key) => $(`diff-${key}`));
 
 const renderer = new Renderer(canvas);
-
-let state = createGame();
+let settings = loadSettings();
+const sound = new SoundEngine(!settings.muted);
+let state = createGame(settings.difficulty);
+let lastPlayedDifficulty = settings.difficulty;
 let mode = 'menu';
 let selectedUnitId = null;
 let buildMode = false;
@@ -57,6 +75,12 @@ let workshopReturnMode = 'menu';
 let lastFrame = performance.now();
 let accumulator = 0;
 let toastTimer = null;
+let reportTimer = null;
+let hurtTimer = null;
+let lastReportId = 0;
+let lastRedHitCount = 0;
+let lastBlueHitCount = 0;
+let prevRedResource = state.resources[RED];
 const pointers = new Map();
 
 const textCache = new Map();
@@ -70,12 +94,99 @@ function setText(id, value) {
   }
 }
 
-function showToast(message, duration = 1900) {
+function retrigger(el, cls, duration = 380) {
+  if (!el) return;
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+  const key = `_anim_${cls}`;
+  if (el[key]) clearTimeout(el[key]);
+  el[key] = setTimeout(() => el.classList.remove(cls), duration);
+}
+
+function showToast(message, duration = 2200) {
   if (!message) return;
   toastEl.textContent = message;
   toastEl.classList.add('show');
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
+}
+
+function showReport(report) {
+  if (!report) return;
+  reportEl.textContent = report.text;
+  reportEl.dataset.tone = report.tone || 'info';
+  reportEl.classList.add('show');
+  if (reportTimer) clearTimeout(reportTimer);
+  reportTimer = setTimeout(() => reportEl.classList.remove('show'), 3400);
+}
+
+function flashResource() {
+  retrigger(resourceChip, 'flash-red', 460);
+}
+
+function deny(message, button) {
+  showToast(message);
+  flashResource();
+  if (button) retrigger(button, 'shake', 380);
+  sound.play('deny');
+}
+
+function triggerRedHurt() {
+  retrigger(redBar, 'hurt', 360);
+  vignetteEl.classList.add('active');
+  if (hurtTimer) clearTimeout(hurtTimer);
+  hurtTimer = setTimeout(() => vignetteEl.classList.remove('active'), 300);
+}
+
+function updateMuteUi() {
+  setText('btn-mute-top', settings.muted ? '已静音' : '音效');
+  setText('btn-mute-home', settings.muted ? '音效：关' : '音效：开');
+  setText('btn-pause-mute', settings.muted ? '音效：关' : '音效：开');
+}
+
+function toggleMute() {
+  settings.muted = !settings.muted;
+  sound.setEnabled(!settings.muted);
+  if (!settings.muted) {
+    sound.unlock();
+    sound.play('upgrade');
+  }
+  saveSettings(settings);
+  updateMuteUi();
+}
+
+function refreshDifficultyUi() {
+  for (const btn of diffButtons) {
+    if (!btn) continue;
+    const key = btn.dataset.difficulty;
+    const locked = !settings.unlocked && key !== 'easy';
+    btn.disabled = locked;
+    btn.classList.toggle('active', settings.difficulty === key);
+    btn.setAttribute('aria-checked', String(settings.difficulty === key));
+    const tag = $(`diff-${key}-tag`);
+    if (tag) {
+      if (!settings.unlocked) {
+        tag.textContent = key === 'easy' ? '首局推荐' : '完成首局解锁';
+      } else {
+        tag.textContent = key === 'easy' ? '节奏舒缓' : DIFFICULTIES[key].tag;
+      }
+    }
+  }
+  setText('difficulty-hint', settings.unlocked
+    ? '难度会记住上次选择；首局已通关，可挑战普通或困难。'
+    : '首局固定为简单，完成一局后解锁普通和困难。');
+  const diff = getDifficulty(settings.difficulty);
+  setText('side-difficulty', diff.label);
+  setText('side-difficulty-desc', DIFFICULTY_DESCRIPTIONS[diff.key]);
+}
+
+function selectDifficulty(key) {
+  if (!DIFFICULTIES[key]) return;
+  if (!settings.unlocked && key !== 'easy') return;
+  settings.difficulty = key;
+  saveSettings(settings);
+  refreshDifficultyUi();
 }
 
 const workshop = new DrawingWorkshop({
@@ -85,6 +196,7 @@ const workshop = new DrawingWorkshop({
     accumulator = 0;
   },
   onNotify: (message) => showToast(message),
+  getBattleZoom: () => renderer.camera.zoom,
 });
 
 function applySavedSkins() {
@@ -97,9 +209,23 @@ function cancelBuildMode() {
   updateHud();
 }
 
+function resetFeedbackTracking() {
+  lastReportId = 0;
+  lastRedHitCount = state.castleHitCount[RED];
+  lastBlueHitCount = state.castleHitCount[BLUE];
+  prevRedResource = state.resources[RED];
+  if (toastTimer) clearTimeout(toastTimer);
+  if (reportTimer) clearTimeout(reportTimer);
+  if (hurtTimer) clearTimeout(hurtTimer);
+  toastEl.classList.remove('show');
+  reportEl.classList.remove('show');
+  vignetteEl.classList.remove('active');
+  gameArea.classList.remove('build-invalid');
+}
+
 function updateHud() {
-  const red = state.castles[TEAM.RED];
-  const blue = state.castles[TEAM.BLUE];
+  const red = state.castles[RED];
+  const blue = state.castles[BLUE];
   const redFill = $('red-hp-fill');
   const blueFill = $('blue-hp-fill');
   redFill.style.width = `${clamp(red.hp / red.maxHp, 0, 1) * 100}%`;
@@ -107,70 +233,111 @@ function updateHud() {
   setText('red-hp-text', `${Math.ceil(red.hp)} / ${red.maxHp}`);
   setText('blue-hp-text', `${Math.ceil(blue.hp)} / ${blue.maxHp}`);
   setText('red-res', state.resources[RED]);
-  setText('blue-res', state.resources[TEAM.BLUE]);
   setText('red-count', `${unitCount(state, RED)}/${CONFIG.unitCap}`);
-  setText('blue-count', `${unitCount(state, TEAM.BLUE)}/${CONFIG.unitCap}`);
+  setText('blue-count', `${unitCount(state, BLUE)}/${CONFIG.unitCap}`);
+  setText('red-kills', state.stats.kills[RED]);
+  setText('blue-kills', state.stats.kills[BLUE]);
+
+  // 资源变化的轻微放大动画，以及城墙受击反馈。
+  if (prevRedResource !== null && state.resources[RED] !== prevRedResource) {
+    retrigger(redResEl, 'bump', 280);
+  }
+  prevRedResource = state.resources[RED];
+  if (state.castleHitCount[RED] !== lastRedHitCount) {
+    lastRedHitCount = state.castleHitCount[RED];
+    triggerRedHurt();
+  }
+  if (state.castleHitCount[BLUE] !== lastBlueHitCount) {
+    lastBlueHitCount = state.castleHitCount[BLUE];
+    retrigger(blueBar, 'hurt', 360);
+  }
 
   const remaining = Math.max(0, CONFIG.match.timeLimit - state.time);
   setText('timer', formatTime(remaining, true));
+  $('timer').classList.toggle('urgent', mode === 'playing' && remaining <= 30 && remaining > 0.02);
   let phaseText = '准备开战';
   if (mode === 'playing') phaseText = '剩余时间';
   else if (mode === 'paused') phaseText = '已暂停';
   else if (mode === 'workshop') phaseText = '涂鸦中';
-  else if (mode === 'help') phaseText = '已暂停';
+  else if (mode === 'help') phaseText = '暂停中';
   else if (mode === 'ended' || state.phase === 'ended') phaseText = '战斗结束';
   setText('phase-label', phaseText);
+
+  const fitBtn = $('btn-fit');
+  if (fitBtn) fitBtn.classList.toggle('hidden', renderer.isAtFit());
 
   const canAct = mode === 'playing' && state.phase === 'playing';
   const redUnits = unitCount(state, RED);
 
-  // Selected unit info and upgrade button.
+  // 选中单位及升级按钮（资源不足仍可点击，给出抖动 + 红闪反馈）。
   let unit = selectedUnitId === null ? null : state.units.find((u) => u.id === selectedUnitId && u.team === RED);
+  const infoEl = $('unit-info-text');
   if (!unit) {
     selectedUnitId = null;
+    infoEl.classList.remove('has-unit');
     setText('unit-info-text', '点选己方单位；按住拖动改道');
     setText('upgrade-cost', '—');
     $('btn-upgrade').disabled = true;
+    $('btn-upgrade').classList.remove('is-short');
   } else {
+    infoEl.classList.add('has-unit');
     setText('unit-info-text', `Lv.${unit.level} · 血 ${Math.ceil(unit.hp)}/${unit.maxHp} · 攻 ${unit.atk}`);
     const info = nextUpgradeInfo(unit.level);
     if (!info) {
       setText('upgrade-cost', '满');
       $('btn-upgrade').disabled = true;
+      $('btn-upgrade').classList.remove('is-short');
     } else {
       setText('upgrade-cost', info.cost);
-      $('btn-upgrade').disabled = !canAct || state.resources[RED] < info.cost;
+      $('btn-upgrade').disabled = !canAct;
+      $('btn-upgrade').classList.toggle('is-short', canAct && state.resources[RED] < info.cost);
     }
   }
 
-  $('btn-buy').disabled = !canAct || state.resources[RED] < CONFIG.purchaseCost || redUnits >= CONFIG.unitCap;
-  $('btn-fortress').disabled = !buildMode && (
-    !canAct ||
-    state.resources[RED] < CONFIG.fortress.cost ||
-    state.fortresses.filter((f) => f.team === RED).length >= CONFIG.fortress.max
-  );
-  $('btn-fortress').classList.toggle('active', buildMode);
+  const btnBuy = $('btn-buy');
+  btnBuy.disabled = !canAct;
+  btnBuy.classList.toggle('is-short', canAct && (state.resources[RED] < CONFIG.purchaseCost || redUnits >= CONFIG.unitCap));
+
+  const redForts = state.fortresses.filter((f) => f.team === RED).length;
+  const btnFort = $('btn-fortress');
+  btnFort.disabled = !canAct && !buildMode;
+  btnFort.classList.toggle('active', buildMode);
+  btnFort.classList.toggle('is-short', canAct && !buildMode && (state.resources[RED] < CONFIG.fortress.cost || redForts >= CONFIG.fortress.maxPlayer));
   buildBanner.classList.toggle('hidden', !buildMode);
   $('app').classList.toggle('building', buildMode);
 
-  const quote = canAct ? wallUpgradeQuote(state, RED) : null;
-  if (!quote) {
-    setText('wall-label', '城墙已满');
+  // 修墙/加固按钮：倒墙、结算、满血、资源不足均有正确文案与状态。
+  const btnWall = $('btn-wall');
+  if (red.hp <= 0) {
+    setText('wall-label', '城墙已倒');
     setText('wall-cost', '—');
-    $('btn-wall').disabled = true;
+    btnWall.disabled = true;
+    btnWall.classList.remove('is-short');
+  } else if (state.phase === 'ended') {
+    setText('wall-label', '对局结束');
+    setText('wall-cost', '—');
+    btnWall.disabled = true;
+    btnWall.classList.remove('is-short');
   } else {
-    setText('wall-label', `城墙 +${quote.amount}`);
-    setText('wall-cost', quote.cost);
-    $('btn-wall').disabled = !canAct || state.resources[RED] < quote.cost;
+    const quote = wallUpgradeQuote(state, RED);
+    if (!quote) {
+      setText('wall-label', '城墙已满');
+      setText('wall-cost', '—');
+      btnWall.disabled = true;
+      btnWall.classList.remove('is-short');
+    } else {
+      setText('wall-label', quote.kind === 'heal' ? `修墙 +${quote.amount}` : `加固 +${quote.amount}`);
+      setText('wall-cost', quote.cost);
+      btnWall.disabled = !canAct;
+      btnWall.classList.toggle('is-short', canAct && state.resources[RED] < quote.cost);
+    }
   }
 }
 
 function showOverlay(el) { el.classList.remove('hidden'); }
 function hideOverlay(el) { el.classList.add('hidden'); }
 
-function newBattle() {
-  state = createGame();
-  mode = 'playing';
+function resetInteraction() {
   selectedUnitId = null;
   buildMode = false;
   pendingBuild = null;
@@ -181,32 +348,39 @@ function newBattle() {
   lastWorldPointer = null;
   lastScreenPointer = null;
   accumulator = 0;
+}
+
+function newBattle(requestedDifficulty = settings.difficulty) {
+  let difficulty = DIFFICULTIES[requestedDifficulty] ? requestedDifficulty : 'easy';
+  if (!settings.unlocked) difficulty = 'easy';
+  settings.difficulty = difficulty;
+  saveSettings(settings);
+  state = createGame(difficulty);
+  lastPlayedDifficulty = difficulty;
+  mode = 'playing';
+  resetInteraction();
+  resetFeedbackTracking();
   hideOverlay(startOverlay);
   hideOverlay(pauseOverlay);
   hideOverlay(helpOverlay);
   hideOverlay(endOverlay);
-  toastEl.classList.remove('show');
+  sound.unlock();
   renderer.fitCamera();
+  refreshDifficultyUi();
   updateHud();
 }
 
 function toMenu() {
-  state = createGame();
+  state = createGame(settings.unlocked ? settings.difficulty : 'easy');
   mode = 'menu';
-  selectedUnitId = null;
-  buildMode = false;
-  pendingBuild = null;
-  drag = null;
-  pan = null;
-  pinch = null;
-  pointers.clear();
-  lastWorldPointer = null;
-  accumulator = 0;
+  resetInteraction();
+  resetFeedbackTracking();
   hideOverlay(pauseOverlay);
   hideOverlay(helpOverlay);
   hideOverlay(endOverlay);
   showOverlay(startOverlay);
   renderer.fitCamera();
+  refreshDifficultyUi();
   updateHud();
 }
 
@@ -224,8 +398,7 @@ function pauseGame() {
 }
 
 function resumeGame() {
-  if (mode !== 'paused') return;
-  if (state.phase !== 'playing') return;
+  if (mode !== 'paused' || state.phase !== 'playing') return;
   mode = 'playing';
   hideOverlay(pauseOverlay);
   accumulator = 0;
@@ -269,45 +442,131 @@ function openWorkshop() {
   updateHud();
 }
 
-function showEndOverlay() {
-  const red = state.castles[TEAM.RED];
-  const blue = state.castles[TEAM.BLUE];
+function deriveInsight(newlyUnlocked) {
+  const s = state.stats;
+  const red = state.castles[RED];
+  const blue = state.castles[BLUE];
+  const won = state.winner === RED;
+  const lost = state.winner === BLUE;
+
+  if (won) {
+    if (state.difficulty === 'easy' && red.hp > 300) return '大胜！你的攻势很猛，城墙还剩很多——试试普通难度？';
+    if (blue.maxHp - blue.hp >= 450 && red.hp > 250) return '攻势漂亮！你把战线推到了蓝方城下，自己也没怎么掉血。';
+    if (s.kills[RED] > s.kills[BLUE] + 6) return '你的部队换血更赚，击杀奖励让雪球越滚越大。';
+    if (s.fortsBuilt[RED] > 0) return '堡垒替你挡住了不少火力，前线推进得很稳。';
+    return '你抓住了战机，先一步拆掉了蓝方城墙！';
+  }
+  if (lost || state.endReason === 'time') {
+    if (s.fortsBuilt[BLUE] >= 2 && s.fortsBuilt[RED] === 0) {
+      return '蓝方建起了多座堡垒形成压制，下次记得早点在己方半场建堡垒，或者集中火力拆掉它。';
+    }
+    if (s.bought[RED] < 5) {
+      return `你主动购买坦克的次数太少了（本局 ${s.bought[RED]} 次），击杀得的资源记得及时花出去。`;
+    }
+    if (s.wallUpgrades[RED] === 0 && red.hp <= 0) {
+      return '城墙被一路拆掉时，花 10 资源修墙能拖出翻盘时间。';
+    }
+    if (s.castleDamage[RED] < 100) {
+      return `你对蓝方城墙只造成了 ${Math.round(s.castleDamage[RED])} 点伤害，试试拖拽改道绕开正面，集中火力攻城。`;
+    }
+    if (lost) return '双方实力接近，下次可以更早升级核心单位，并用堡垒保护城墙。';
+    return '时间到，双方城墙剩余比例接近，再试一次会更快！';
+  }
+  return '双方城墙同时倒下，势均力敌！';
+}
+
+function showEndOverlay(newlyUnlocked) {
+  const red = state.castles[RED];
+  const blue = state.castles[BLUE];
+  const s = state.stats;
   let title = '平局';
   let kicker = '时间到';
   let sub = '';
   if (state.endReason === 'castle') {
-    if (state.winner === TEAM.RED) { title = '胜利'; kicker = '红方推平了蓝方城堡'; }
-    else if (state.winner === TEAM.BLUE) { title = '败北'; kicker = '蓝方推平了红方城堡'; }
-    else { title = '平局'; kicker = '双方城堡同归于尽'; }
-    sub = state.winner === null ? '两边的城堡在同一刻倒下。' : '城堡倒下，战线随之终结。';
+    if (state.winner === RED) { title = '胜利'; kicker = '我方胜利 · 拆毁蓝方城墙'; }
+    else if (state.winner === BLUE) { title = '惜败'; kicker = '蓝方获胜 · 我方城墙倒下'; }
+    else { title = '平局'; kicker = '双方城墙同归于尽'; }
+    sub = state.winner === null
+      ? `双方城墙在同一刻倒下，用时 ${formatTime(state.time)}。`
+      : `${state.winner === RED ? '你率先拆掉了蓝方城墙' : '蓝方先一步拆掉了你的城墙'}，用时 ${formatTime(state.time)}。`;
   } else {
-    if (state.winner === TEAM.RED) title = '胜利';
-    else if (state.winner === TEAM.BLUE) title = '败北';
+    if (state.winner === RED) title = '胜利';
+    else if (state.winner === BLUE) title = '惜败';
     else title = '平局';
     kicker = '时间到 · 城墙判定';
     const ra = Math.round((red.hp / red.maxHp) * 100);
     const rb = Math.round((blue.hp / blue.maxHp) * 100);
-    sub = `时间到，按剩余城墙比例判定：红方 ${ra}% · 蓝方 ${rb}%。`;
+    sub = `时间到，按剩余城墙比例判定：我方 ${ra}% · 蓝方 ${rb}%。`;
   }
   $('end-kicker').textContent = kicker;
   $('end-title').textContent = title;
   $('end-sub').textContent = sub;
-  $('end-stats').innerHTML = `
-    <div>用时：${formatTime(state.time)}</div>
-    <div>击杀：红方 ${state.stats.kills[TEAM.RED]} · 蓝方 ${state.stats.kills[TEAM.BLUE]}</div>
-    <div>城墙：红 ${Math.ceil(red.hp)}/${red.maxHp} · 蓝 ${Math.ceil(blue.hp)}/${blue.maxHp}</div>
-  `;
+  const cards = [
+    ['击杀', `${s.kills[RED]}`, `蓝方 ${s.kills[BLUE]}`],
+    ['造坦克', `${s.created[RED]}`, `主动购买 ${s.bought[RED]}`],
+    ['建堡垒', `${s.fortsBuilt[RED]}`, `蓝方 ${s.fortsBuilt[BLUE]}`],
+    ['对敌城墙伤害', `${Math.round(s.castleDamage[RED])}`, `蓝方 ${Math.round(s.castleDamage[BLUE])}`],
+    ['修墙 / 加固', `${s.repairs[RED]} / ${s.fortifies[RED]}`, '次数'],
+    ['我方城墙剩余', `${Math.ceil(red.hp)}`, `上限 ${red.maxHp}`],
+  ];
+  $('end-stats').innerHTML = cards.map(([label, value, hint]) =>
+    `<div class="end-stat"><span>${label}</span><b>${value}</b><small>${hint}</small></div>`).join('');
+  $('end-reason').innerHTML = `<b>${state.winner === RED ? '胜因' : (state.winner === BLUE ? '败因' : '复盘')}：</b>${deriveInsight(newlyUnlocked)}`;
+  const unlockEl = $('end-unlock');
+  if (newlyUnlocked) {
+    unlockEl.textContent = '已解锁普通与困难难度！可以点“换难度”或返回首页选择更强的对手。';
+    unlockEl.classList.remove('hidden');
+  } else {
+    unlockEl.classList.add('hidden');
+  }
   showOverlay(endOverlay);
 }
 
-/* ---------- Actions ---------- */
+function handleGameEnded() {
+  if (mode !== 'playing') return;
+  mode = 'ended';
+  buildMode = false;
+  pendingBuild = null;
+  drag = null;
+  pan = null;
+  pinch = null;
+  pointers.clear();
+  const newlyUnlocked = !settings.unlocked;
+  if (newlyUnlocked) {
+    settings.unlocked = true;
+    saveSettings(settings);
+  }
+  sound.play(state.winner === RED ? 'win' : (state.winner === BLUE ? 'lose' : 'draw'));
+  showEndOverlay(newlyUnlocked);
+  refreshDifficultyUi();
+}
+
+function drainFeedback() {
+  while (state.sounds && state.sounds.length) sound.play(state.sounds.shift());
+  for (const rep of state.reports) {
+    if (rep.id > lastReportId) {
+      lastReportId = rep.id;
+      showReport(rep);
+    }
+  }
+  while (state.alerts.queue.length) {
+    const a = state.alerts.queue.shift();
+    showToast(a.text, 3200);
+    sound.play('alarm');
+  }
+}
+
+/* ---------- 操作按钮 ---------- */
 $('btn-buy').addEventListener('click', () => {
   if (mode !== 'playing' || state.phase !== 'playing') return;
-  if (purchaseUnit(state, RED)) {
-    updateHud();
-  } else {
-    showToast(state.resources[RED] < CONFIG.purchaseCost ? '资源不足' : '兵力已满（50）');
+  const active = unitCount(state, RED) >= CONFIG.unitCap;
+  if (active) { deny(`兵力已满（${CONFIG.unitCap}）`, $('btn-buy')); return; }
+  if (state.resources[RED] < CONFIG.purchaseCost) {
+    deny('资源不足，买坦克需要 3 资源', $('btn-buy'));
+    return;
   }
+  if (purchaseUnit(state, RED)) sound.play('buy');
+  updateHud();
 });
 
 $('btn-upgrade').addEventListener('click', () => {
@@ -317,29 +576,43 @@ $('btn-upgrade').addEventListener('click', () => {
   if (!unit) return;
   const info = nextUpgradeInfo(unit.level);
   if (!info) { showToast('该单位已满级'); return; }
-  if (state.resources[RED] < info.cost) { showToast('资源不足'); return; }
-  if (upgradeUnit(state, selectedUnitId, RED)) {
-    updateHud();
+  if (state.resources[RED] < info.cost) {
+    deny(`资源不足，本次升级需要 ${info.cost}`, $('btn-upgrade'));
+    return;
   }
+  if (upgradeUnit(state, selectedUnitId, RED)) {
+    sound.play('upgrade');
+    showToast(`升级成功！Lv.${unit.level} · 攻 ${unit.atk}`, 1700);
+  }
+  updateHud();
 });
 
 $('btn-wall').addEventListener('click', () => {
   if (mode !== 'playing' || state.phase !== 'playing') return;
+  if (state.castles[RED].hp <= 0) return;
   const quote = wallUpgradeQuote(state, RED);
   if (!quote) { showToast('城墙已到上限'); return; }
-  if (state.resources[RED] < quote.cost) { showToast('资源不足'); return; }
-  if (upgradeWall(state, RED)) {
-    showToast(quote.kind === 'heal' ? `城墙修复 +${quote.amount}` : `城墙加固 +${quote.amount}`);
-    updateHud();
+  if (state.resources[RED] < quote.cost) {
+    deny(`资源不足，修墙需要 ${quote.cost} 资源`, $('btn-wall'));
+    return;
   }
+  if (upgradeWall(state, RED)) {
+    sound.play('repair');
+    showToast(quote.kind === 'heal' ? `城墙修复 +${quote.amount}` : `城墙加固 +${quote.amount}`, 1700);
+  }
+  updateHud();
 });
 
 $('btn-fortress').addEventListener('click', () => {
   if (mode !== 'playing' || state.phase !== 'playing') return;
+  const btn = $('btn-fortress');
   if (buildMode) { cancelBuildMode(); return; }
   const count = state.fortresses.filter((f) => f.team === RED).length;
-  if (count >= CONFIG.fortress.max) { showToast('堡垒数量已满（2）'); return; }
-  if (state.resources[RED] < CONFIG.fortress.cost) { showToast('资源不足'); return; }
+  if (count >= CONFIG.fortress.maxPlayer) { deny(`堡垒数量已满（${CONFIG.fortress.maxPlayer}）`, btn); return; }
+  if (state.resources[RED] < CONFIG.fortress.cost) {
+    deny('资源不足，建堡垒需要 20 资源', btn);
+    return;
+  }
   buildMode = true;
   pendingBuild = null;
   drag = null;
@@ -349,6 +622,7 @@ $('btn-fortress').addEventListener('click', () => {
 $('btn-fit').addEventListener('click', () => {
   renderer.fitCamera();
   if (lastScreenPointer) updateLastPointer(lastScreenPointer);
+  updateHud();
 });
 
 $('btn-pause').addEventListener('click', () => {
@@ -356,18 +630,24 @@ $('btn-pause').addEventListener('click', () => {
   else if (mode === 'paused') resumeGame();
 });
 
+$('btn-mute-top').addEventListener('click', toggleMute);
+$('btn-mute-home').addEventListener('click', toggleMute);
+$('btn-pause-mute').addEventListener('click', toggleMute);
 $('btn-help').addEventListener('click', () => openHelp('playing'));
 $('btn-pause-help').addEventListener('click', () => openHelp('paused'));
 $('btn-help-close').addEventListener('click', closeHelp);
-
 $('btn-workshop').addEventListener('click', openWorkshop);
 $('btn-pause-workshop').addEventListener('click', openWorkshop);
 $('btn-start-draw').addEventListener('click', openWorkshop);
-$('btn-start').addEventListener('click', newBattle);
+$('btn-start').addEventListener('click', () => newBattle(settings.difficulty));
 $('btn-resume').addEventListener('click', resumeGame);
-$('btn-restart').addEventListener('click', newBattle);
-$('btn-again').addEventListener('click', newBattle);
+$('btn-restart').addEventListener('click', () => newBattle(lastPlayedDifficulty));
+$('btn-again').addEventListener('click', () => newBattle(lastPlayedDifficulty));
+$('btn-change-difficulty').addEventListener('click', toMenu);
 $('btn-end-menu').addEventListener('click', toMenu);
+for (const btn of diffButtons) {
+  if (btn) btn.addEventListener('click', () => selectDifficulty(btn.dataset.difficulty));
+}
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
@@ -386,7 +666,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && mode === 'playing') pauseGame();
 });
 
-/* ---------- Camera / input ---------- */
+/* ---------- 镜头 / 触控输入 ---------- */
 function pointerScreenPos(e) {
   const rect = canvas.getBoundingClientRect();
   return { x: e.clientX - rect.left, y: e.clientY - rect.top };
@@ -399,7 +679,8 @@ function updateLastPointer(screen) {
 
 function findOwnUnitAt(screen) {
   const p = renderer.screenToWorld(screen.x, screen.y);
-  const reach = Math.max(CONFIG.unit.radius * 1.8, 30 / renderer.camera.zoom);
+  // 热区直径约 52 CSS px，显示约 32px；多个候选时严格取离触点最近者。
+  const reach = Math.max(CONFIG.unit.radius * 1.8, 26 / renderer.camera.zoom);
   let best = null;
   let bestD = Infinity;
   for (const u of state.units) {
@@ -472,25 +753,15 @@ function onPointerDown(e) {
 
   if (e.pointerType === 'mouse' && e.button === 1) {
     pan = {
-      pointerId: e.pointerId,
-      button: 1,
-      startX: screen.x,
-      startY: screen.y,
-      lastX: screen.x,
-      lastY: screen.y,
-      moved: false,
-      deselectOnTap: false,
+      pointerId: e.pointerId, button: 1,
+      startX: screen.x, startY: screen.y, lastX: screen.x, lastY: screen.y,
+      moved: false, deselectOnTap: false,
     };
     return;
   }
 
   if (buildMode) {
-    pendingBuild = {
-      pointerId: e.pointerId,
-      startX: screen.x,
-      startY: screen.y,
-      moved: false,
-    };
+    pendingBuild = { pointerId: e.pointerId, startX: screen.x, startY: screen.y, moved: false };
     return;
   }
 
@@ -499,27 +770,18 @@ function onPointerDown(e) {
     selectedUnitId = unit.id;
     const world = renderer.screenToWorld(screen.x, screen.y);
     drag = {
-      unitId: unit.id,
-      pointerId: e.pointerId,
-      startX: screen.x,
-      startY: screen.y,
-      x: world.x,
-      y: world.y,
-      moved: false,
+      unitId: unit.id, pointerId: e.pointerId,
+      startX: screen.x, startY: screen.y,
+      x: world.x, y: world.y, moved: false,
     };
     updateHud();
     return;
   }
 
   pan = {
-    pointerId: e.pointerId,
-    button: e.button,
-    startX: screen.x,
-    startY: screen.y,
-    lastX: screen.x,
-    lastY: screen.y,
-    moved: false,
-    deselectOnTap: e.button === 0,
+    pointerId: e.pointerId, button: e.button,
+    startX: screen.x, startY: screen.y, lastX: screen.x, lastY: screen.y,
+    moved: false, deselectOnTap: e.button === 0,
   };
 }
 
@@ -537,15 +799,13 @@ function onPointerMove(e) {
     return;
   }
   if (pendingBuild && pendingBuild.pointerId === e.pointerId) {
-    if (Math.hypot(screen.x - pendingBuild.startX, screen.y - pendingBuild.startY) > 10) {
-      pendingBuild.moved = true;
-    }
+    if (Math.hypot(screen.x - pendingBuild.startX, screen.y - pendingBuild.startY) > 10) pendingBuild.moved = true;
     return;
   }
   if (drag && drag.pointerId === e.pointerId) {
     const world = renderer.screenToWorld(screen.x, screen.y);
-    drag.x = clamp(world.x, 10, CONFIG.world.width - 10);
-    drag.y = clamp(world.y, 10, CONFIG.world.height - 10);
+    drag.x = clamp(world.x, 12, CONFIG.world.width - 12);
+    drag.y = clamp(world.y, 12, CONFIG.world.height - 12);
     if (Math.hypot(screen.x - drag.startX, screen.y - drag.startY) > 6) drag.moved = true;
     return;
   }
@@ -580,11 +840,15 @@ function finishPointer(e, cancelled) {
       const result = placeFortress(state, RED, world.x, world.y);
       if (result.ok) {
         buildMode = false;
+        sound.play('build');
         showToast('堡垒已建成');
+        updateHud();
       } else {
         showToast(result.reason || '这里不能建造');
+        retrigger(gameArea, 'build-invalid', 360);
+        sound.play('deny');
+        if (result.reason && result.reason.includes('资源')) flashResource();
       }
-      updateHud();
     }
     pointers.delete(e.pointerId);
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
@@ -596,7 +860,7 @@ function finishPointer(e, cancelled) {
     drag = null;
     if (!cancelled && order.moved) {
       const ok = issueOrder(state, order.unitId, order.x, order.y, RED);
-      if (!ok) showToast('改道冷却中');
+      if (!ok) showToast('改道冷却中，稍等片刻');
     }
     pointers.delete(e.pointerId);
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
@@ -616,7 +880,6 @@ function finishPointer(e, cancelled) {
     return;
   }
 
-  // A remaining finger after a two-finger pinch usually lands here.
   pointers.delete(e.pointerId);
   try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
 }
@@ -642,7 +905,7 @@ canvas.addEventListener('pointerleave', () => {
   }
 });
 
-/* ---------- Frame loop ---------- */
+/* ---------- 主循环 ---------- */
 function tick(now) {
   const frameDt = Math.min(0.12, Math.max(0, (now - lastFrame) / 1000));
   lastFrame = now;
@@ -655,9 +918,11 @@ function tick(now) {
       stepGame(state, FIXED_DT);
       accumulator -= FIXED_DT;
       steps++;
+      drainFeedback();
       if (state.phase !== 'playing') break;
     }
     if (accumulator > 0.4) accumulator = 0;
+    if (state.phase === 'ended') handleGameEnded();
   } else {
     accumulator = 0;
   }
@@ -665,25 +930,12 @@ function tick(now) {
   if (selectedUnitId !== null && !state.units.some((u) => u.id === selectedUnitId)) {
     selectedUnitId = null;
   }
-  if (drag && !state.units.some((u) => u.id === drag.unitId)) {
-    drag = null;
-  }
-
-  if (state.phase === 'ended' && mode === 'playing') {
-    mode = 'ended';
-    buildMode = false;
-    pendingBuild = null;
-    drag = null;
-    pan = null;
-    pinch = null;
-    pointers.clear();
-    showEndOverlay();
-  }
+  if (drag && !state.units.some((u) => u.id === drag.unitId)) drag = null;
 
   let buildGhost = null;
   if (buildMode && lastWorldPointer) {
     const w = lastWorldPointer;
-    if (w.x >= -100 && w.y >= -100 && w.x <= CONFIG.world.width + 100 && w.y <= CONFIG.world.height + 100) {
+    if (w.x >= -120 && w.y >= -120 && w.x <= CONFIG.world.width + 120 && w.y <= CONFIG.world.height + 120) {
       const check = canPlaceFortress(state, RED, w.x, w.y);
       buildGhost = { x: w.x, y: w.y, ok: check.ok };
     }
@@ -693,12 +945,13 @@ function tick(now) {
     selectedUnitId,
     drag: drag && drag.moved ? { unitId: drag.unitId, x: drag.x, y: drag.y } : null,
     buildGhost,
+    buildMode,
   });
   updateHud();
   requestAnimationFrame(tick);
 }
 
-/* ---------- Boot ---------- */
+/* ---------- 启动 ---------- */
 function fullResize() {
   renderer.resize();
   if (lastScreenPointer) updateLastPointer(lastScreenPointer);
@@ -716,6 +969,8 @@ ro.observe(gameArea);
 window.addEventListener('resize', fullResize);
 window.addEventListener('orientationchange', () => setTimeout(fullResize, 120));
 
+refreshDifficultyUi();
+updateMuteUi();
 showOverlay(startOverlay);
 updateHud();
 lastFrame = performance.now();

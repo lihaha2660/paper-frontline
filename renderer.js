@@ -1,7 +1,7 @@
 import { CONFIG, TEAM } from './config.js';
 import { computeFrontline } from './simulation.js';
 import { getDefaultSprites, getPaperTexture } from './assets.js';
-import { bakeDoc, TEAM_COLORS, TEAM_COLORS_SOFT, INK, PAPER } from './drawing-render.js';
+import { bakeDoc, TEAM_COLORS, TEAM_COLORS_SOFT, INK, PAPER, PAPER_LIGHT, makeCanvas } from './drawing-render.js';
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -38,6 +38,7 @@ export class Renderer {
     this.minZoom = 0.3;
     this.maxZoom = 1.6;
     this.vignette = null;
+    this.worldBase = this.buildWorldBase();
   }
 
   setCustomSkins(docs) {
@@ -46,11 +47,158 @@ export class Renderer {
     this.customSkins.fortress = docs.fortress ? bakeDoc(docs.fortress, 'fortress') : null;
   }
 
+  // 纸面地图底图：纸纹、土路、浅河、树丛与淡淡的墨线。缓存为世界大小贴图，每帧只绘制一次。
+  buildWorldBase() {
+    const W = CONFIG.world.width;
+    const H = CONFIG.world.height;
+    const c = makeCanvas(W, H);
+    const ctx = c.getContext('2d');
+    const pat = ctx.createPattern(this.paperTexture, 'repeat');
+    ctx.fillStyle = pat || PAPER;
+    ctx.fillRect(0, 0, W, H);
+
+    const warm = ctx.createLinearGradient(0, 0, 0, H);
+    warm.addColorStop(0, 'rgba(47,95,140,0.055)');
+    warm.addColorStop(0.47, 'rgba(255,248,225,0.05)');
+    warm.addColorStop(0.53, 'rgba(255,248,225,0.05)');
+    warm.addColorStop(1, 'rgba(163,48,40,0.06)');
+    ctx.fillStyle = warm;
+    ctx.fillRect(0, 0, W, H);
+
+    // 淡墨同心圆与罗盘刻度，像旧地图上的折痕装饰。
+    ctx.save();
+    ctx.strokeStyle = 'rgba(43,33,24,0.05)';
+    ctx.lineWidth = 6;
+    const cx = W / 2;
+    const cy = H * 0.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 330, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 210, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const r2 = i % 3 === 0 ? 325 : 290;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 212, cy + Math.sin(a) * 212);
+      ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 浅河横贯中部，低饱和、弱对比，只做纸面地形氛围，不影响走位或碰撞。
+    ctx.save();
+    ctx.lineCap = 'round';
+    const river = () => {
+      ctx.beginPath();
+      ctx.moveTo(-40, 790);
+      ctx.bezierCurveTo(180, 720, 310, 850, 470, 790);
+      ctx.bezierCurveTo(620, 735, 740, 775, 940, 725);
+    };
+    river();
+    ctx.strokeStyle = 'rgba(116,157,166,0.17)';
+    ctx.lineWidth = 126;
+    ctx.stroke();
+    river();
+    ctx.strokeStyle = 'rgba(78,120,134,0.20)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([70, 34]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 9; i++) {
+      const x = 60 + i * 103 + (i % 2) * 18;
+      const y = 754 + Math.sin(i * 1.7) * 16;
+      ctx.strokeStyle = 'rgba(67,111,126,0.18)';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + 16, y - 9, x + 34, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 土路：连接上下两座城的蜿蜒浅色道路。
+    ctx.save();
+    ctx.lineCap = 'round';
+    const road = () => {
+      ctx.beginPath();
+      ctx.moveTo(450, 1340);
+      ctx.bezierCurveTo(462, 1190, 404, 1090, 438, 940);
+      ctx.bezierCurveTo(468, 820, 484, 670, 448, 540);
+      ctx.bezierCurveTo(432, 460, 446, 360, 450, 280);
+    };
+    road();
+    ctx.strokeStyle = 'rgba(146,112,66,0.15)';
+    ctx.lineWidth = 132;
+    ctx.stroke();
+    road();
+    ctx.strokeStyle = 'rgba(247,237,216,0.24)';
+    ctx.lineWidth = 84;
+    ctx.stroke();
+    road();
+    ctx.strokeStyle = 'rgba(120,90,54,0.20)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([20, 26]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // 过河的小木桥
+    ctx.strokeStyle = 'rgba(85,61,37,0.26)';
+    ctx.lineWidth = 8;
+    for (let i = -2; i <= 2; i++) {
+      const y = 810 + i * 24;
+      ctx.beginPath();
+      ctx.moveTo(384, y);
+      ctx.lineTo(492, y - 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 两侧树丛
+    const trees = [
+      [84, 410, 1.1], [130, 462, 0.78], [814, 500, 0.95], [774, 450, 0.72],
+      [92, 620, 0.9], [818, 652, 1.08], [70, 1128, 0.95], [118, 1180, 0.74],
+      [828, 1134, 0.88], [790, 1200, 1.05],
+    ];
+    for (const [x, y, s] of trees) this.drawTree(ctx, x, y, s);
+
+    ctx.strokeStyle = 'rgba(43,33,24,0.46)';
+    ctx.lineWidth = 12;
+    ctx.strokeRect(10, 10, W - 20, H - 20);
+    ctx.strokeStyle = 'rgba(43,33,24,0.16)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(30, 30, W - 60, H - 60);
+    return c;
+  }
+
+  drawTree(ctx, x, y, s) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(74,53,31,0.36)';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(0, 6);
+    ctx.lineTo(0, 48);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(91,113,70,0.20)';
+    ctx.strokeStyle = 'rgba(54,64,38,0.31)';
+    ctx.lineWidth = 4;
+    for (const [dx, dy, r] of [[0, -8, 38], [-24, 8, 29], [24, 8, 30]]) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   updateZoomLimits() {
-    const fit = Math.min(this.width / CONFIG.world.width, this.height / CONFIG.world.height) * 0.96;
+    const fit = Math.min(this.width / CONFIG.world.width, this.height / CONFIG.world.height) * 0.97;
     this.fitZoom = Math.max(0.01, fit);
-    this.minZoom = this.fitZoom * 0.9;
-    this.maxZoom = this.fitZoom * 4.4;
+    this.minZoom = this.fitZoom * 0.92;
+    this.maxZoom = this.fitZoom * 4.1;
     if (this.camera.zoom < this.minZoom) this.camera.zoom = this.minZoom;
     if (this.camera.zoom > this.maxZoom) this.camera.zoom = this.maxZoom;
   }
@@ -63,6 +211,14 @@ export class Renderer {
     this.camera.y = CONFIG.world.height / 2;
     this.camera.fitMode = true;
     this.clampCamera();
+  }
+
+  isAtFit() {
+    if (!this.camera.ready) return true;
+    const eps = 0.002;
+    return Math.abs(this.camera.zoom - this.fitZoom) < eps
+      && Math.abs(this.camera.x - CONFIG.world.width / 2) < 2
+      && Math.abs(this.camera.y - CONFIG.world.height / 2) < 2;
   }
 
   clampCamera() {
@@ -95,10 +251,10 @@ export class Renderer {
     if (this.camera.fitMode || !this.camera.ready) this.fitCamera();
     else this.clampCamera();
     this.camera.ready = true;
-    const g = this.ctx.createRadialGradient(cssW / 2, cssH / 2, Math.min(cssW, cssH) * 0.3, cssW / 2, cssH / 2, Math.max(cssW, cssH) * 0.72);
-    g.addColorStop(0, 'rgba(42,30,15,0)');
-    g.addColorStop(0.72, 'rgba(42,30,15,0.06)');
-    g.addColorStop(1, 'rgba(35,24,12,0.32)');
+    const g = this.ctx.createRadialGradient(cssW / 2, cssH / 2, Math.min(cssW, cssH) * 0.34, cssW / 2, cssH / 2, Math.max(cssW, cssH) * 0.75);
+    g.addColorStop(0, 'rgba(75,48,18,0)');
+    g.addColorStop(0.78, 'rgba(75,48,18,0.04)');
+    g.addColorStop(1, 'rgba(66,40,14,0.17)');
     this.vignette = g;
   }
 
@@ -138,7 +294,7 @@ export class Renderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#2d2419';
+    ctx.fillStyle = this.paperPattern || PAPER;
     ctx.fillRect(0, 0, width, height);
 
     ctx.save();
@@ -146,12 +302,15 @@ export class Renderer {
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
-    this.drawWorldBase(ctx, state);
+    ctx.drawImage(this.worldBase, 0, 0);
     this.drawFrontline(ctx, state);
+    this.drawBuildZone(ctx, state, ui);
     this.drawCastles(ctx, state);
+    this.drawOwnMarker(ctx, state, ui);
     this.drawFortresses(ctx, state);
     this.drawUnits(ctx, state, ui);
     this.drawEffects(ctx, state);
+    this.drawFloaters(ctx, state);
     this.drawSelectedOrder(ctx, state, ui);
     this.drawGhost(ctx, state, ui);
     this.drawDragArrow(ctx, state, ui);
@@ -164,66 +323,13 @@ export class Renderer {
     }
   }
 
-  drawWorldBase(ctx, state) {
-    const W = CONFIG.world.width;
-    const H = CONFIG.world.height;
-    ctx.fillStyle = this.paperPattern || PAPER;
-    ctx.fillRect(0, 0, W, H);
-
-    // A quiet old-map compass and center rule under the battle.
-    ctx.save();
-    ctx.strokeStyle = 'rgba(43,33,24,0.055)';
-    ctx.fillStyle = 'rgba(43,33,24,0.045)';
-    ctx.lineWidth = 6;
-    const cx = W / 2;
-    const cy = H / 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, Math.min(W, H) * 0.36, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy, Math.min(W, H) * 0.22, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([24, 20]);
-    ctx.beginPath();
-    ctx.moveTo(cx, 90);
-    ctx.lineTo(cx, H - 90);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      const r1 = Math.min(W, H) * 0.22;
-      const r2 = Math.min(W, H) * (i % 2 === 0 ? 0.34 : 0.29);
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-      ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // A soft team wash from each side, still paper-first.
-    const grad = ctx.createLinearGradient(0, 0, W, 0);
-    grad.addColorStop(0, 'rgba(163,48,40,0.06)');
-    grad.addColorStop(0.42, 'rgba(163,48,40,0)');
-    grad.addColorStop(0.58, 'rgba(47,95,140,0)');
-    grad.addColorStop(1, 'rgba(47,95,140,0.06)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, H);
-
-    ctx.strokeStyle = 'rgba(43,33,24,0.5)';
-    ctx.lineWidth = 12;
-    ctx.strokeRect(10, 10, W - 20, H - 20);
-    ctx.strokeStyle = 'rgba(43,33,24,0.18)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(28, 28, W - 56, H - 56);
-  }
-
   drawFrontline(ctx, state) {
-    const pts = computeFrontline(state, 16);
+    const pts = computeFrontline(state, 18);
     if (pts.length < 2) return;
     ctx.save();
-    ctx.strokeStyle = 'rgba(70,48,28,0.34)';
+    ctx.strokeStyle = 'rgba(82,56,30,0.30)';
     ctx.lineWidth = 5;
-    ctx.setLineDash([22, 16]);
+    ctx.setLineDash([20, 18]);
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
@@ -238,41 +344,111 @@ export class Renderer {
     ctx.restore();
   }
 
+  drawBuildZone(ctx, state, ui) {
+    if (!ui.buildMode || state.phase !== 'playing') return;
+    const W = CONFIG.world.width;
+    const H = CONFIG.world.height;
+    const midY = H / 2;
+    ctx.save();
+    const grad = ctx.createLinearGradient(0, midY, 0, H);
+    grad.addColorStop(0, 'rgba(78,125,75,0.12)');
+    grad.addColorStop(1, 'rgba(78,125,75,0.05)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(34, midY + 12, W - 68, H - midY - 46);
+    ctx.strokeStyle = 'rgba(64,112,64,0.58)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([20, 14]);
+    roundedRect(ctx, 36, midY + 14, W - 72, H - midY - 50, 26);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(54,96,55,0.82)';
+    roundedRect(ctx, 48, midY + 28, 232, 48, 20);
+    ctx.fill();
+    ctx.fillStyle = '#f8eedb';
+    ctx.font = '700 27px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('下方绿色区域可建堡垒', 64, midY + 53);
+    ctx.restore();
+  }
+
+  castleSprite(team) {
+    if (team === TEAM.RED && this.customSkins.wall) return this.customSkins.wall;
+    return this.defaultSprites.wall[team === TEAM.RED ? 'red' : 'blue'];
+  }
+
   drawCastles(ctx, state) {
     for (const team of [TEAM.RED, TEAM.BLUE]) {
       const castle = state.castles[team];
-      const custom = team === TEAM.RED ? this.customSkins.wall : null;
-      const sprite = custom || this.defaultSprites.wall[team === TEAM.RED ? 'red' : 'blue'];
-      const flip = team === TEAM.BLUE && !custom;
+      const sprite = this.castleSprite(team);
+      const flash = state.castleFlash[team] || 0;
       const w = castle.width;
       const h = castle.height;
       const x = castle.x;
       const y = castle.y;
+      const jiggle = flash > 0 ? Math.sin(flash * 120) * 3 : 0;
 
       ctx.save();
-      roundedRect(ctx, x - 8, y - 8, w + 16, h + 16, 20);
-      ctx.fillStyle = TEAM_COLORS_SOFT[team];
+      ctx.translate(jiggle, 0);
+      roundedRect(ctx, x - 10, y - 8, w + 20, h + 16, 24);
+      ctx.fillStyle = 'rgba(247,237,216,0.50)';
       ctx.fill();
       ctx.strokeStyle = TEAM_COLORS[team];
-      ctx.globalAlpha = 0.55;
+      ctx.globalAlpha = 0.38;
       ctx.lineWidth = 5;
       ctx.stroke();
       ctx.globalAlpha = 1;
+      ctx.drawImage(sprite, x, y, w, h);
 
-      ctx.translate(x + w / 2, y + h / 2);
-      if (flip) ctx.scale(-1, 1);
-      ctx.drawImage(sprite, -w / 2, -h / 2, w, h);
+      if (flash > 0) {
+        const a = clamp(flash / 0.32, 0, 1);
+        ctx.globalCompositeOperation = 'source-over';
+        roundedRect(ctx, x - 2, y - 2, w + 4, h + 4, 16);
+        ctx.fillStyle = team === TEAM.RED ? `rgba(214,58,42,${0.34 * a})` : `rgba(255,239,196,${0.30 * a})`;
+        ctx.fill();
+        ctx.strokeStyle = team === TEAM.RED ? `rgba(194,47,34,${0.88 * a})` : `rgba(255,222,148,${0.92 * a})`;
+        ctx.lineWidth = 9;
+        ctx.stroke();
+      }
       ctx.restore();
 
-      this.drawBar(ctx, x + w / 2, y - 34, w * 0.88, 20, castle.hp / castle.maxHp, TEAM_COLORS[team]);
+      this.drawBar(ctx, x + w / 2, y - 38, w * 0.76, 18, castle.hp / castle.maxHp, TEAM_COLORS[team]);
     }
+  }
+
+  drawOwnMarker(ctx, state, ui) {
+    const c = state.castles[TEAM.RED];
+    const highlight = state.time < 3 ? 0.72 + 0.28 * Math.sin(state.time * 10) : 1;
+    const x = c.x + c.width - 146;
+    const y = c.y - 86;
+    ctx.save();
+    ctx.globalAlpha = highlight;
+    roundedRect(ctx, x - 6, y, 152, 50, 24);
+    ctx.fillStyle = 'rgba(248,238,219,0.96)';
+    ctx.fill();
+    ctx.strokeStyle = TEAM_COLORS[TEAM.RED];
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.fillStyle = TEAM_COLORS[TEAM.RED];
+    ctx.beginPath();
+    ctx.arc(x + 27, y + 25, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8eedb';
+    ctx.font = '700 22px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('你', x + 27, y + 26);
+    ctx.fillStyle = '#6b2a22';
+    ctx.font = '700 26px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('我方城墙', x + 48, y + 26);
+    ctx.restore();
   }
 
   drawFortresses(ctx, state) {
     for (const f of state.fortresses) {
       const custom = f.team === TEAM.RED ? this.customSkins.fortress : null;
       const sprite = custom || this.defaultSprites.fortress[f.team === TEAM.RED ? 'red' : 'blue'];
-      const flip = f.team === TEAM.BLUE && !custom;
       ctx.save();
       roundedRect(ctx, f.x - f.width / 2, f.y - f.height / 2, f.width, f.height, 18);
       ctx.fillStyle = TEAM_COLORS_SOFT[f.team];
@@ -282,27 +458,19 @@ export class Renderer {
       ctx.lineWidth = 4;
       ctx.stroke();
       ctx.globalAlpha = 1;
-      ctx.translate(f.x, f.y);
-      if (flip) ctx.scale(-1, 1);
-      ctx.drawImage(sprite, -f.width / 2, -f.height / 2, f.width, f.height);
+      ctx.drawImage(sprite, f.x - f.width / 2, f.y - f.height / 2, f.width, f.height);
       ctx.restore();
-      this.drawBar(ctx, f.x, f.y - f.height / 2 - 22, f.width * 0.72, 14, f.hp / f.maxHp, TEAM_COLORS[f.team]);
+      this.drawBar(ctx, f.x, f.y - f.height / 2 - 24, f.width * 0.76, 13, f.hp / f.maxHp, TEAM_COLORS[f.team]);
     }
   }
 
   spriteForUnit(unit) {
-    if (unit.team === TEAM.RED && this.customSkins.unit) {
-      return { sprite: this.customSkins.unit, flip: false };
-    }
-    return {
-      sprite: this.defaultSprites.unit[unit.team === TEAM.RED ? 'red' : 'blue'],
-      flip: unit.team === TEAM.BLUE,
-    };
+    if (unit.team === TEAM.RED && this.customSkins.unit) return this.customSkins.unit;
+    return this.defaultSprites.unit[unit.team === TEAM.RED ? 'red' : 'blue'];
   }
 
   drawUnits(ctx, state, ui) {
     const size = CONFIG.unit.displaySize;
-    const unitScreen = size * this.camera.zoom;
     const selectedId = ui.selectedUnitId;
     const units = state.units.slice().sort((a, b) => a.y - b.y);
     if (selectedId !== null) {
@@ -314,32 +482,43 @@ export class Renderer {
     }
     for (const u of units) {
       const selected = u.id === selectedId;
-      const { sprite, flip } = this.spriteForUnit(u);
-      const ringR = size * 0.45;
+      const sprite = this.spriteForUnit(u);
+      const ringR = size * 0.435;
       ctx.save();
       ctx.translate(u.x, u.y);
 
-      // Soft shadow and team-coloured board base.
-      ctx.fillStyle = 'rgba(43,33,24,0.12)';
+      ctx.fillStyle = 'rgba(43,33,24,0.13)';
       ctx.beginPath();
-      ctx.ellipse(0, size * 0.39, size * 0.33, size * 0.12, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, size * 0.37, size * 0.32, size * 0.11, 0, 0, Math.PI * 2);
       ctx.fill();
+
       ctx.beginPath();
       ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-      ctx.fillStyle = TEAM_COLORS_SOFT[u.team];
+      ctx.fillStyle = u.team === TEAM.RED ? 'rgba(163,48,40,0.20)' : 'rgba(47,95,140,0.19)';
       ctx.fill();
       ctx.strokeStyle = TEAM_COLORS[u.team];
-      ctx.globalAlpha = selected ? 0.95 : 0.55;
-      ctx.lineWidth = selected ? 5 : 2.5;
+      ctx.globalAlpha = selected ? 0.98 : 0.72;
+      ctx.lineWidth = selected ? 7 : 4;
       ctx.stroke();
       ctx.globalAlpha = 1;
+
+      // 我方红色底座小圆点，即使涂鸦颜色自由也能一眼区分敌我。
+      if (u.team === TEAM.RED) {
+        ctx.beginPath();
+        ctx.arc(-ringR * 0.72, ringR * 0.62, 10, 0, Math.PI * 2);
+        ctx.fillStyle = TEAM_COLORS[TEAM.RED];
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = PAPER_LIGHT;
+        ctx.stroke();
+      }
 
       if (selected) {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(0, 0, ringR + 8, 0, Math.PI * 2);
+        ctx.arc(0, 0, ringR + 10, 0, Math.PI * 2);
         ctx.strokeStyle = '#8c6426';
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 5;
         ctx.setLineDash([12, 8]);
         ctx.stroke();
         ctx.setLineDash([]);
@@ -348,8 +527,8 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(0, 0, CONFIG.unit.range, 0, Math.PI * 2);
         ctx.strokeStyle = TEAM_COLORS[u.team];
-        ctx.globalAlpha = 0.16;
-        ctx.lineWidth = 3;
+        ctx.globalAlpha = 0.22;
+        ctx.lineWidth = 4;
         ctx.setLineDash([14, 14]);
         ctx.stroke();
         ctx.setLineDash([]);
@@ -357,28 +536,27 @@ export class Renderer {
       }
 
       ctx.save();
-      if (flip) ctx.scale(-1, 1);
+      if (u.hitFlash > 0) ctx.filter = 'brightness(1.85) saturate(0.55)';
       ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
       ctx.restore();
 
-      const showBar = selected || unitScreen >= 58 || (u.hp < u.maxHp && unitScreen >= 34);
-      if (showBar) {
-        const bw = size * 0.68;
-        this.drawBar(ctx, 0, -size * 0.5 - 16, bw, 7, u.hp / u.maxHp, TEAM_COLORS[u.team]);
-      }
-      if (u.level > 0 && unitScreen >= 48) {
+      // 竖屏下每个单位常驻血条：宽度与单位同宽，世界高度 12 → 360 宽手机约 4.25px、390 宽约 4.6px。
+      this.drawBar(ctx, 0, -size * 0.5 - 23, size, 12, u.hp / u.maxHp, TEAM_COLORS[u.team]);
+      if (u.level > 0) {
+        const bx = size * 0.33;
+        const by = -size * 0.34;
         ctx.beginPath();
-        ctx.arc(size * 0.34, -size * 0.34, 13, 0, Math.PI * 2);
+        ctx.arc(bx, by, 16, 0, Math.PI * 2);
         ctx.fillStyle = TEAM_COLORS[u.team];
         ctx.fill();
-        ctx.strokeStyle = 'rgba(43,33,24,0.8)';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(43,33,24,0.82)';
+        ctx.lineWidth = 3;
         ctx.stroke();
         ctx.fillStyle = '#f7edd8';
-        ctx.font = '700 19px serif';
+        ctx.font = '700 23px "Microsoft YaHei", serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(String(u.level), size * 0.34, -size * 0.34 + 1);
+        ctx.fillText(String(u.level), bx, by + 1);
       }
       ctx.restore();
     }
@@ -389,14 +567,14 @@ export class Renderer {
     const r = clamp(ratio, 0, 1);
     ctx.save();
     roundedRect(ctx, x - 3, top - 3, w + 6, h + 6, 6);
-    ctx.fillStyle = 'rgba(43,33,24,0.72)';
+    ctx.fillStyle = 'rgba(43,33,24,0.74)';
     ctx.fill();
     if (r > 0) {
       roundedRect(ctx, x, top, Math.max(2, w * r), h, 4);
       ctx.fillStyle = color;
       ctx.fill();
     }
-    ctx.strokeStyle = 'rgba(247,237,216,0.6)';
+    ctx.strokeStyle = 'rgba(247,237,216,0.54)';
     ctx.lineWidth = 1.5;
     roundedRect(ctx, x, top, w, h, 4);
     ctx.stroke();
@@ -406,15 +584,14 @@ export class Renderer {
   drawEffects(ctx, state) {
     if (!state.effects.length) return;
     const zoom = this.camera.zoom;
-    const radius = Math.max(2.4, 4 / zoom);
+    const radius = Math.max(2.6, 4.4 / zoom);
     ctx.save();
     for (const e of state.effects) {
       const t = clamp(1 - e.life / e.maxLife, 0, 1);
       const x = e.x1 + (e.x2 - e.x1) * t;
       const y = e.y1 + (e.y2 - e.y1) * t;
-      const fade = clamp(1 - t * 0.25, 0.6, 1);
+      const fade = clamp(1 - t * 0.2, 0.65, 1);
       ctx.globalAlpha = fade;
-      // A small ink shadow keeps the dot readable on light paper.
       ctx.fillStyle = 'rgba(43,33,24,0.28)';
       ctx.beginPath();
       ctx.arc(x + radius * 0.28, y + radius * 0.36, radius * 1.18, 0, Math.PI * 2);
@@ -423,9 +600,35 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(248,238,219,0.72)';
-      ctx.lineWidth = Math.max(1, 1.4 / zoom);
+      ctx.strokeStyle = 'rgba(248,238,219,0.74)';
+      ctx.lineWidth = Math.max(1, 1.5 / zoom);
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  drawFloaters(ctx, state) {
+    if (!state.floaters || !state.floaters.length) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const f of state.floaters) {
+      const t = clamp(1 - f.life / f.maxLife, 0, 1);
+      const y = f.y - t * 56;
+      const alpha = clamp(1.25 - t * 1.25, 0, 1);
+      const scale = t < 0.16 ? 0.82 + (t / 0.16) * 0.28 : 1.1 - Math.min(0.1, (t - 0.16) * 0.3);
+      ctx.save();
+      ctx.translate(f.x, y);
+      ctx.scale(scale, scale);
+      ctx.globalAlpha = alpha;
+      ctx.font = '800 36px "Microsoft YaHei", "PingFang SC", sans-serif';
+      ctx.strokeStyle = 'rgba(248,238,219,0.96)';
+      ctx.lineWidth = 8;
+      ctx.strokeText(f.text, 0, 0);
+      ctx.fillStyle = f.team === TEAM.RED ? '#9b3a22' : '#2f5f8c';
+      ctx.fillText(f.text, 0, 0);
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -438,8 +641,8 @@ export class Renderer {
     const color = TEAM_COLORS[u.team];
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.65;
-    ctx.lineWidth = 2.5 / this.camera.zoom;
+    ctx.globalAlpha = 0.7;
+    ctx.lineWidth = 3 / this.camera.zoom;
     ctx.setLineDash([10 / this.camera.zoom, 8 / this.camera.zoom]);
     ctx.beginPath();
     ctx.moveTo(u.x, u.y);
@@ -459,20 +662,20 @@ export class Renderer {
     const h = CONFIG.fortress.height;
     const sprite = this.customSkins.fortress || this.defaultSprites.fortress.red;
     ctx.save();
-    ctx.globalAlpha = 0.5;
+    ctx.globalAlpha = 0.56;
     ctx.drawImage(sprite, x - w / 2, y - h / 2, w, h);
     ctx.globalAlpha = 1;
     roundedRect(ctx, x - w / 2, y - h / 2, w, h, 18);
-    ctx.fillStyle = ok ? 'rgba(87,128,72,0.18)' : 'rgba(163,48,40,0.2)';
+    ctx.fillStyle = ok ? 'rgba(87,128,72,0.17)' : 'rgba(163,48,40,0.21)';
     ctx.fill();
     ctx.strokeStyle = ok ? '#4f7b42' : '#a33028';
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 6;
     ctx.setLineDash([16, 10]);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = ok ? '#4f7b42' : '#a33028';
     ctx.beginPath();
-    ctx.arc(x, y, 9, 0, Math.PI * 2);
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -487,7 +690,7 @@ export class Renderer {
     const x2 = ui.drag.x;
     const y2 = ui.drag.y;
     const angle = Math.atan2(y2 - y1, x2 - x1);
-    const head = 20 / this.camera.zoom;
+    const head = 22 / this.camera.zoom;
     ctx.save();
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
@@ -509,7 +712,7 @@ export class Renderer {
     ctx.closePath();
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(x2, y2, 12 / this.camera.zoom, 0, Math.PI * 2);
+    ctx.arc(x2, y2, 13 / this.camera.zoom, 0, Math.PI * 2);
     ctx.globalAlpha = 0.58;
     ctx.fill();
     ctx.restore();

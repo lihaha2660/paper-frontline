@@ -3,87 +3,160 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#e5d3b4">
   <title>纸上前线 · 涂鸦对战</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <div id="app">
-    <header id="hud-top">
-      <section class="team-card team-red">
-        <div class="team-title"><span class="team-seal">红</span><span>红方</span><span class="team-tag">你</span></div>
-        <div class="bar-row">
-          <div class="bar"><i id="red-hp-fill"></i></div>
-          <span id="red-hp-text" class="hp-text">500 / 500</span>
+    <aside class="side-panel side-left" aria-hidden="true">
+      <div class="side-brand">
+        <div class="brand-kicker">纸 面 战 场 · 涂 鸦 对 战</div>
+        <h2>纸上前线</h2>
+        <p>画自己的兵，压过这张纸。</p>
+      </div>
+      <div class="side-card">
+        <h3>战况速览</h3>
+        <p>蓝方在上，我方在下。</p>
+        <p>每 3 秒自动出兵 · 每方最多 50 个</p>
+        <p>先拆掉对方城墙者获胜。</p>
+      </div>
+      <div class="side-card">
+        <h3>纸面手绘</h3>
+        <p>纸纹、土路、小河与树丛都是程序绘制的底纹。你的涂鸦只影响外观，不影响数值。</p>
+      </div>
+      <div class="side-foot">竖屏优化版 v1.1</div>
+    </aside>
+
+    <div id="shell">
+      <header id="hud-top">
+        <div class="enemy-line">
+          <div class="team-title enemy-title">
+            <span class="team-seal blue">蓝</span>
+            <span>蓝方</span>
+            <span class="team-tag">AI</span>
+          </div>
+          <div class="top-actions">
+            <button id="btn-workshop" class="btn tiny icon-btn" type="button">涂鸦</button>
+            <button id="btn-help" class="btn tiny icon-btn" type="button">帮助</button>
+            <button id="btn-mute-top" class="btn tiny icon-btn" type="button">音效</button>
+            <button id="btn-fit" class="btn tiny icon-btn hidden" type="button">复位</button>
+            <button id="btn-pause" class="btn tiny icon-btn" type="button">暂停</button>
+          </div>
         </div>
-      </section>
-
-      <section class="center-card">
-        <div id="timer" class="timer">00:00</div>
-        <div id="phase-label" class="phase-label">时限 05:00</div>
-      </section>
-
-      <section class="team-card team-blue">
-        <div class="team-title"><span class="team-seal">蓝</span><span>蓝方</span><span class="team-tag">AI</span></div>
-        <div class="bar-row">
-          <div class="bar"><i id="blue-hp-fill"></i></div>
+        <div class="wall-row enemy-wall">
+          <div class="wall-meta">
+            <span class="wall-name">蓝方城墙</span>
+            <span class="inline-metrics">兵 <b id="blue-count">1/50</b> · 击杀 <b id="blue-kills">0</b></span>
+          </div>
+          <div id="blue-hp-bar" class="bar blue"><i id="blue-hp-fill"></i></div>
           <span id="blue-hp-text" class="hp-text">500 / 500</span>
         </div>
-        <div class="team-meta">兵 <b id="blue-count">1/50</b> · 资 <b id="blue-res">3</b></div>
-      </section>
+      </header>
 
-      <div class="top-actions">
-        <button id="btn-workshop" class="btn tiny" type="button">涂鸦</button>
-        <button id="btn-fit" class="btn tiny" type="button">全图</button>
-        <button id="btn-help" class="btn tiny" type="button">帮助</button>
-        <button id="btn-pause" class="btn tiny" type="button">暂停</button>
-      </div>
-    </header>
+      <main id="game-area">
+        <canvas id="game-canvas" aria-label="纸上前线竖屏战场"></canvas>
+        <div id="damage-vignette"></div>
+        <div id="battle-report" class="battle-report" aria-live="polite"></div>
+        <div id="build-banner" class="build-banner hidden">建堡垒：点击下方绿色区域放置；再点“建堡垒”或按 Esc 取消</div>
+        <div id="toast" class="toast" role="status"></div>
+      </main>
 
-    <main id="game-area">
-      <canvas id="game-canvas" aria-label="纸上前线战场"></canvas>
-      <div id="build-banner" class="build-banner hidden">建堡垒：点击己方半场放置；再点“建堡垒”或按 Esc 取消</div>
-      <div id="toast" class="toast"></div>
-    </main>
-
-    <footer id="hud-bottom">
-      <div class="bottom-stats">
-        <div class="stat-chip"><span>资源</span><b id="red-res">3</b></div>
-        <div class="stat-chip"><span>兵力</span><b id="red-count">1/50</b></div>
-      </div>
-      <div class="selected-panel">
-        <div class="selected-label">选中单位</div>
-        <div class="selected-row">
-          <span id="unit-info-text" class="unit-info-text">点选己方单位；按住拖动改道</span>
-          <button id="btn-upgrade" class="btn small" type="button" disabled>升级 <span id="upgrade-cost">3</span></button>
+      <footer id="hud-bottom">
+        <div class="own-line">
+          <div class="team-title own-title">
+            <span class="team-seal red">红</span>
+            <span>我方</span>
+            <span class="you-badge">你</span>
+          </div>
+          <div class="inline-metrics own-metrics">兵 <b id="red-count">1/50</b> · 击杀 <b id="red-kills">0</b></div>
+          <div class="timer-box">
+            <div id="timer" class="timer">03:00</div>
+            <div id="phase-label" class="phase-label">准备开战</div>
+          </div>
         </div>
+        <div class="wall-row own-wall">
+          <span class="wall-name">红方城墙</span>
+          <div id="red-hp-bar" class="bar red"><i id="red-hp-fill"></i></div>
+          <span id="red-hp-text" class="hp-text">500 / 500</span>
+        </div>
+        <div class="control-row">
+          <div class="bottom-stats">
+            <div id="resource-chip" class="stat-chip resource-chip"><span>资源</span><b id="red-res">12</b></div>
+          </div>
+          <div class="selected-panel">
+            <div class="selected-label">选中单位</div>
+            <div class="selected-row">
+              <span id="unit-info-text" class="unit-info-text">点选己方单位；按住拖动改道</span>
+              <button id="btn-upgrade" class="btn small upgrade-btn" type="button">升级 <span id="upgrade-cost">—</span></button>
+            </div>
+          </div>
+        </div>
+        <div class="action-group">
+          <button id="btn-buy" class="btn action-btn" type="button"><span class="action-title">买坦克</span><span class="cost">3</span></button>
+          <button id="btn-fortress" class="btn action-btn" type="button"><span class="action-title">建堡垒</span><span class="cost">20</span></button>
+          <button id="btn-wall" class="btn action-btn" type="button"><span id="wall-label" class="action-title">修墙 +10</span><span class="cost" id="wall-cost">10</span></button>
+        </div>
+      </footer>
+    </div>
+
+    <aside class="side-panel side-right" aria-hidden="true">
+      <div class="side-card highlighted">
+        <h3>这一局</h3>
+        <p>难度：<b id="side-difficulty">简单</b></p>
+        <p id="side-difficulty-desc">首局推荐 · AI 出兵更慢，90 秒后才建堡垒。</p>
       </div>
-      <div class="action-group">
-        <button id="btn-buy" class="btn action-btn" type="button">购买坦克 <span class="cost">3</span></button>
-        <button id="btn-wall" class="btn action-btn" type="button"><span id="wall-label">城墙 +10</span> <span class="cost" id="wall-cost">10</span></button>
-        <button id="btn-fortress" class="btn action-btn" type="button">建堡垒 <span class="cost">20</span></button>
+      <div class="side-card">
+        <h3>小提示</h3>
+        <p>先点选单位，再点“升级”。连续升级同一辆会让它越战越勇，但也要保护好后排。</p>
       </div>
-    </footer>
+      <div class="side-card">
+        <h3>操作</h3>
+        <p>按住己方单位拖出箭头改道；滚轮或双指缩放；放大后右上会出现“复位视图”。</p>
+      </div>
+      <div class="side-foot">纸绘战场 · 自己画兵</div>
+    </aside>
   </div>
 
   <div id="start-overlay" class="overlay">
     <div class="paper-card start-card">
+      <button id="btn-mute-home" class="btn tiny home-mute" type="button">音效：开</button>
       <div class="brand-kicker">纸 上 战 场 · 涂 鸦 对 战</div>
       <h1 class="brand-title">纸上前线</h1>
       <p class="brand-sub">画自己的兵，压过这张纸。</p>
       <div class="feature-row">
-        <span>自由 2D 战场</span><span>每方 50 单位</span><span>拖拽改道</span><span>纸面涂鸦</span>
+        <span>竖屏上下对攻</span><span>每方 50 单位</span><span>拖拽改道</span><span>纸面涂鸦</span>
       </div>
+
+      <div class="difficulty-block">
+        <div class="difficulty-head">
+          <span>选择难度</span>
+          <small id="difficulty-hint">首局固定为简单，完成一局后解锁普通和困难。</small>
+        </div>
+        <div class="difficulty-picker" role="radiogroup" aria-label="难度选择">
+          <button class="diff-btn active" id="diff-easy" data-difficulty="easy" type="button" role="radio" aria-checked="true">
+            <b>简单</b><small id="diff-easy-tag">首局推荐</small>
+          </button>
+          <button class="diff-btn" id="diff-normal" data-difficulty="normal" type="button" role="radio" aria-checked="false">
+            <b>普通</b><small id="diff-normal-tag">完成首局解锁</small>
+          </button>
+          <button class="diff-btn" id="diff-hard" data-difficulty="hard" type="button" role="radio" aria-checked="false">
+            <b>困难</b><small id="diff-hard-tag">完成首局解锁</small>
+          </button>
+        </div>
+      </div>
+
       <div class="start-actions">
         <button id="btn-start" class="btn primary big" type="button">开始对战</button>
         <button id="btn-start-draw" class="btn big" type="button">先画一个</button>
       </div>
       <div class="quick-rules">
-        <div><b>怎么打</b>：每 3 秒自动生成一个坦克，击杀返还对方最大血量一半的资源。先推掉对方城堡获胜；5 分钟到按城墙剩余比例判定。</div>
-        <div><b>怎么画</b>：单兵、城墙、堡垒都能画；画完点“一键优化”，会自动去杂点、平滑、居中并适配游戏比例。画只影响外观，不影响数值。</div>
-        <div><b>怎么操作</b>：按住己方单位拖箭头改道；点击选中后升级；空白拖动/双指平移，滚轮/双指缩放。建议横屏游玩。</div>
+        <div><b>怎么打</b>：蓝方在上、我方在下。每 3 秒自动出兵，击杀得资源，先拆掉对方城墙获胜；3 分钟到按城墙剩余比例判定。</div>
+        <div><b>怎么画</b>：单兵、城墙、堡垒都能画。一键优化会先展示前后对比再确认；贴图自动裁剪、加粗、加纸色描边。画只影响外观，不影响数值。</div>
+        <div><b>怎么操作</b>：点选己方单位可升级；按住己方单位拖箭头改道；资源可买坦克、修墙、建堡垒。</div>
       </div>
-      <div class="start-foot">第一版原型 · 红方玩家 vs 蓝方 AI</div>
+      <div class="start-foot">v1.1 竖屏优化版 · 红方玩家 vs 蓝方 AI</div>
     </div>
   </div>
 
@@ -96,7 +169,8 @@
         <button id="btn-resume" class="btn primary" type="button">继续游戏</button>
         <button id="btn-pause-workshop" class="btn" type="button">去涂鸦工坊</button>
         <button id="btn-pause-help" class="btn" type="button">玩法说明</button>
-        <button id="btn-restart" class="btn ghost" type="button">重新开始</button>
+        <button id="btn-pause-mute" class="btn" type="button">音效：开</button>
+        <button id="btn-restart" class="btn ghost" type="button">重新开始本局</button>
       </div>
     </div>
   </div>
@@ -107,28 +181,28 @@
       <h2 class="card-title">纸上前线</h2>
       <div class="help-grid">
         <section>
-          <h3>目标</h3>
-          <p>红方是你，蓝方是 AI。推掉对方城堡即获胜；5 分钟到按剩余城墙比例判定，相同则平局。</p>
+          <h3>目标与难度</h3>
+          <p>红方是你，在下方；蓝方 AI 在上方。推掉对方城墙即获胜；3 分钟到按剩余城墙比例判定，相同则平局。首局固定简单，之后可选普通或困难。</p>
         </section>
         <section>
           <h3>产兵与资源</h3>
-          <p>每 3 秒自动生成一个当前等级坦克，每方最多 50 个。击杀敌方单位获得其最大血量一半的资源，向下取整。</p>
+          <p>你每 3 秒自动生成一个单位，每方最多 50 个；开局 12 资源，可花 3 资源买坦克。击杀未进阶单位 +2、击杀已进阶坦克 +5，收益会飘字提示。</p>
         </section>
         <section>
           <h3>操作</h3>
-          <p>按住己方单位拖箭头改道，点击单位选中；空白处拖动平移，滚轮或双指缩放；滚轮缩放以鼠标位置为中心。</p>
+          <p>点击己方红色单位选中；按住它拖出箭头即可改道，松开生效。空白处拖动平移，滚轮或双指缩放，画布右上“复位视图”可回到全图。</p>
         </section>
         <section>
           <h3>升级与建造</h3>
-          <p>选中一个己方单位后点“升级”，费用 3 / 6 / 12 / 24，血量和攻击永久提升。城墙 10 资源最多加 10 血，上限 1000。堡垒 20 资源、100 血，每方最多 2 座，只能放己方半场。</p>
+          <p>选中单位后点“升级”，费用 3 / 6 / 12 / 24，每级 +1 攻击并增加 3 / 6 / 12 / 24 血。修墙 10 资源最多加 10 血，上限 1000。堡垒 20 资源、100 血，每方最多 2 座，只能放己方半场。</p>
+        </section>
+        <section>
+          <h3>难度差异</h3>
+          <p>简单：AI 开局 0 资源、4.5 秒出兵、90 秒后才在后方建 1 座堡垒。普通：6 资源、3.5 秒出兵、45 秒后可建 2 座。困难：12 资源、3 秒出兵、20 秒后可建 3 座，并会优先集火你的堡垒。</p>
         </section>
         <section>
           <h3>涂鸦工坊</h3>
-          <p>可以画单兵、城墙和堡垒。单指画，橡皮可以擦除；模板只是描红参考，不会保存进画作。空画布会使用默认美术。</p>
-        </section>
-        <section>
-          <h3>小提示</h3>
-          <p>兵多不如位置好：拖一支小队绕到侧面或后方，可能比在正面堆兵更快结束战斗。</p>
+          <p>单指绘画，橡皮可擦除。离线笔画在战场上会自动加粗并加纸色描边；下方预览按真实战场大小显示 3 个一排。墨量太少只提醒不拦截。一键优化先看前后对比，确认后才改变原画。</p>
         </section>
       </div>
       <div class="card-actions">
@@ -138,14 +212,17 @@
   </div>
 
   <div id="end-overlay" class="overlay hidden">
-    <div class="paper-card small-card">
+    <div class="paper-card end-card">
       <div id="end-kicker" class="card-kicker">战斗结束</div>
       <h2 id="end-title" class="card-title">胜利</h2>
       <p id="end-sub" class="card-note"></p>
       <div id="end-stats" class="end-stats"></div>
-      <div class="card-actions vertical">
+      <div id="end-reason" class="end-reason"></div>
+      <div id="end-unlock" class="unlock-note hidden">已解锁普通难度！可以在首页或“换难度”里选择更强的对手。</div>
+      <div class="end-actions">
         <button id="btn-again" class="btn primary" type="button">再来一局</button>
-        <button id="btn-end-menu" class="btn" type="button">返回首页</button>
+        <button id="btn-change-difficulty" class="btn" type="button">换难度</button>
+        <button id="btn-end-menu" class="btn ghost" type="button">返回首页</button>
       </div>
     </div>
   </div>
@@ -157,7 +234,7 @@
           <div class="card-kicker">涂鸦工坊</div>
           <h2 class="workshop-title">画你自己的兵和墙</h2>
         </div>
-        <button id="workshop-close" class="btn tiny" type="button" aria-label="关闭">关闭</button>
+        <button id="workshop-close" class="btn tiny" type="button" aria-label="关闭工坊">关闭</button>
       </header>
       <div class="workshop-tabs">
         <button class="workshop-tab active" data-kind="unit" type="button">单兵</button>
@@ -173,34 +250,72 @@
           </div>
         </div>
         <aside class="draw-tools">
-          <div class="tool-group">
-            <button class="tool-btn active" data-tool="pen" type="button">画笔</button>
-            <button class="tool-btn" data-tool="eraser" type="button">橡皮</button>
-          </div>
-          <label class="slider-label">笔刷粗细 <span id="brush-size-label">6</span>
-            <input id="brush-size" type="range" min="2" max="24" value="6">
-          </label>
-          <div class="swatches" aria-label="画笔颜色">
-            <button class="swatch active" data-color="#2b2118" style="--sw:#2b2118" type="button" aria-label="墨色"></button>
-            <button class="swatch" data-color="#a33028" style="--sw:#a33028" type="button" aria-label="朱红"></button>
-            <button class="swatch" data-color="#2f5f8c" style="--sw:#2f5f8c" type="button" aria-label="靛蓝"></button>
-            <button class="swatch" data-color="#8b6a2f" style="--sw:#8b6a2f" type="button" aria-label="赭石"></button>
+          <div class="tools-grid">
+            <div class="tool-group">
+              <button class="tool-btn active" data-tool="pen" type="button">画笔</button>
+              <button class="tool-btn" data-tool="eraser" type="button">橡皮</button>
+            </div>
+            <label class="slider-label">笔刷粗细 <span id="brush-size-label">6</span>
+              <input id="brush-size" type="range" min="2" max="24" value="6">
+            </label>
+            <div class="swatches" aria-label="画笔颜色">
+              <button class="swatch active" data-color="#2b2118" style="--sw:#2b2118" type="button" aria-label="墨色"></button>
+              <button class="swatch" data-color="#a33028" style="--sw:#a33028" type="button" aria-label="朱红"></button>
+              <button class="swatch" data-color="#2f5f8c" style="--sw:#2f5f8c" type="button" aria-label="靛蓝"></button>
+              <button class="swatch" data-color="#8b6a2f" style="--sw:#8b6a2f" type="button" aria-label="赭石"></button>
+            </div>
           </div>
           <div class="tool-row">
             <button id="undo-draw" class="btn small" type="button">撤销</button>
             <button id="redo-draw" class="btn small" type="button">重做</button>
             <button id="clear-draw" class="btn small" type="button">清空</button>
           </div>
-          <button id="optimize-draw" class="btn primary optimize-btn" type="button">一键优化</button>
-          <p class="tool-hint">单指画，画笔和橡皮都直接留在画布上。画完点“一键优化”：自动去杂点、平滑、居中并适配比例；不满意可以撤销。</p>
-          <div class="workshop-foot">
-            <button id="workshop-cancel" class="btn ghost" type="button">取消</button>
-            <button id="workshop-save" class="btn primary" type="button">保存并应用</button>
+          <div id="orient-wrap" class="orientation-row">
+            <span>单兵朝向</span>
+            <div class="orientation-group">
+              <button class="orient-btn active" data-orientation="up" type="button">上</button>
+              <button class="orient-btn" data-orientation="down" type="button">下</button>
+              <button class="orient-btn" data-orientation="left" type="button">左</button>
+              <button class="orient-btn" data-orientation="right" type="button">右</button>
+            </div>
+          </div>
+          <button id="optimize-draw" class="btn optimize-btn" type="button">一键优化</button>
+          <p class="tool-hint">单指画、单指擦。优化会先展示前后对比，确认后才改变原画：平滑抖动、清理杂点、加粗线条、自动描边。也可以调整朝向。</p>
+          <div class="workshop-preview">
+            <div class="preview-head"><span>战场上长这样</span><small id="preview-size-label"></small></div>
+            <div id="preview-scroll" class="preview-scroll">
+              <canvas id="preview-canvas" aria-label="涂鸦战场实际大小预览"></canvas>
+            </div>
           </div>
         </aside>
       </div>
-      <div id="workshop-toast" class="inline-toast"></div>
-      <div id="workshop-confirm" class="workshop-confirm hidden">
+      <footer class="workshop-footer">
+        <div id="ink-hint" class="ink-hint" data-level="empty">空画布保存后会使用默认美术</div>
+        <div class="workshop-foot-actions">
+          <button id="workshop-cancel" class="btn ghost" type="button">取消</button>
+          <button id="workshop-save" class="btn primary" type="button">保存并应用</button>
+        </div>
+      </footer>
+      <div id="workshop-toast" class="inline-toast" role="status"></div>
+
+      <div id="optimize-compare" class="workshop-layer optimize-compare hidden">
+        <div class="paper-card compare-card">
+          <div class="card-kicker">一键优化 · 应用前确认</div>
+          <h3>看看优化后的样子</h3>
+          <p class="compare-rules">平滑抖动 · 清理杂点 · 加粗线条 · 自动描边。只改变笔画，不影响数值；现在还没有改动原画。</p>
+          <div class="compare-grid">
+            <figure><canvas id="compare-before"></canvas><figcaption>优化前</figcaption></figure>
+            <div class="compare-arrow" aria-hidden="true">→</div>
+            <figure><canvas id="compare-after"></canvas><figcaption>优化后（预览）</figcaption></figure>
+          </div>
+          <div class="confirm-actions">
+            <button id="optimize-cancel" class="btn ghost" type="button">保留原画</button>
+            <button id="optimize-apply" class="btn primary" type="button">应用优化</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="workshop-confirm" class="workshop-layer workshop-confirm hidden">
         <div class="paper-card confirm-card">
           <div class="card-kicker">还没保存</div>
           <h3 class="confirm-title">要关闭涂鸦工坊吗？</h3>
